@@ -12,7 +12,7 @@ type SocialPost = { id: string; title: string; status: string; revision: number;
 type PostPage = { items: SocialPost[]; nextCursor: string | null; hasMore: boolean };
 type InstagramMedia = { id: string; caption?: string; media_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; is_comment_enabled?: boolean; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
 type InstagramMediaPage = { account: string; items: InstagramMedia[]; nextCursor: string | null; hasMore: boolean; canDelete: boolean; canManageComments: boolean };
-type Status = { configured: boolean; metaConfigured: boolean; instagramConfigured: boolean; facebookConfigured: boolean; threadsConfigured: boolean; encryptionConfigured: boolean; permissionsRequired: string[]; accounts: Account[]; metrics: Partial<Record<"drafts" | "scheduled" | "published" | "partial" | "failed" | "unknown", number>> };
+type Status = { configured: boolean; metaConfigured: boolean; instagramConfigured: boolean; facebookConfigured: boolean; threadsConfigured: boolean; threadsMissingConfig?: string[]; encryptionConfigured: boolean; permissionsRequired: string[]; accounts: Account[]; metrics: Partial<Record<"drafts" | "scheduled" | "published" | "partial" | "failed" | "unknown", number>> };
 type Composer = { id?: string; title: string; sourceProductId: string; sourceProductVariantId: string; targets: DraftTarget[]; scheduleLocal: string; commerceReviewed: boolean };
 type ResourceState = "loading" | "ready" | "error";
 
@@ -219,16 +219,22 @@ export default function SocialWorkspace() {
     const instagramError = params.get("socialInstagramError");
     const facebookOutcome = params.get("socialFacebook");
     const threadsOutcome = params.get("socialThreads");
+    const threadsError = params.get("socialThreadsError");
     const outcome = instagramOutcome || facebookOutcome || metaOutcome || threadsOutcome;
     if (outcome !== "success" && outcome !== "error") return;
     const provider = instagramOutcome ? "Instagram" : facebookOutcome || metaOutcome ? "Facebook" : "Threads";
-    setNotice(outcome === "success" ? `Đã kết nối ${provider}. Chọn tài khoản muốn sử dụng trong mục Tài khoản.` : `${provider} chưa kết nối được${instagramOutcome && instagramError ? ` · mã lỗi ${instagramError}` : ". Kiểm tra quyền ứng dụng và tester role"}.`);
+    const safeThreadsError = threadsError && /^[A-Z0-9_:-]{1,80}$/.test(threadsError) ? threadsError : "";
+    const threadsErrorText = safeThreadsError === "THREADS_OAUTH_DENIED" ? "Bạn đã hủy hoặc từ chối quyền Threads."
+      : safeThreadsError ? `Threads chưa kết nối được · mã lỗi ${safeThreadsError}. Kiểm tra cấu hình ứng dụng, quyền và tester role.`
+        : "Threads chưa kết nối được. Kiểm tra cấu hình ứng dụng, quyền và tester role.";
+    setNotice(outcome === "success" ? `Đã kết nối ${provider}. Mở mục Tài khoản để kiểm tra và chọn kênh đăng.` : provider === "Threads" ? threadsErrorText : `${provider} chưa kết nối được${instagramOutcome && instagramError ? ` · mã lỗi ${instagramError}` : ". Kiểm tra quyền ứng dụng và tester role"}.`);
     const url = new URL(window.location.href);
     url.searchParams.delete("socialMeta");
     url.searchParams.delete("socialInstagram");
     url.searchParams.delete("socialInstagramError");
     url.searchParams.delete("socialFacebook");
     url.searchParams.delete("socialThreads");
+    url.searchParams.delete("socialThreadsError");
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
   }, []);
   useEffect(() => {
@@ -458,9 +464,9 @@ export default function SocialWorkspace() {
           <span className="social-eyebrow">THREADS</span>
           <h2>{status.threadsConfigured ? "Kết nối Threads" : "Hoàn tất cấu hình Threads"}</h2>
           <p>Kết nối Threads riêng qua Threads API; không dùng chung đăng nhập Instagram hoặc Facebook.</p>
-          <div className={`social-meta-readiness ${status.threadsConfigured ? "ready" : "needs-setup"}`}><span aria-hidden="true">{status.threadsConfigured ? "●" : "!"}</span>{status.threadsConfigured ? "Sẵn sàng kết nối" : "Thiếu Threads App ID/secret hoặc khóa mã hóa"}</div>
+          <div className={`social-meta-readiness ${status.threadsConfigured ? "ready" : "needs-setup"}`}><span aria-hidden="true">{status.threadsConfigured ? "●" : "!"}</span>{status.threadsConfigured ? "Sẵn sàng kết nối" : `Thiếu cấu hình: ${(status.threadsMissingConfig || []).join(", ") || "kiểm tra URL OAuth"}`}</div>
           <button type="button" className="social-button social-button-primary" onClick={() => void startThreadsConnect()} disabled={!status.threadsConfigured || busy}>{status.threadsConfigured ? "Kết nối Threads" : "Threads OAuth chưa sẵn sàng"}</button>
-          <p className="social-connect-note">Ứng dụng Meta cần bật use case Threads API và quyền threads_basic, threads_content_publish.</p>
+          <p className="social-connect-note">Dùng Threads App ID/secret riêng trong Meta App Dashboard (không dùng cặp Facebook/Instagram); bật Threads API và quyền threads_basic, threads_content_publish. Nếu app ở Development, thêm tài khoản của bạn làm tester và chấp nhận lời mời trong Threads.</p>
         </article>
         <article className="social-panel">
           <div className="social-panel-title"><div><span className="social-eyebrow">PUBLISHING STATUS</span><h2>Kênh đã chọn</h2></div><button type="button" className="social-text-button" onClick={() => setTab("accounts")}>Quản lý tài khoản →</button></div>

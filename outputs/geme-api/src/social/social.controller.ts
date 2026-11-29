@@ -138,15 +138,18 @@ export class ThreadsOAuthCallbackController {
   @Get("callback")
   async callback(@Query("state") state: string, @Query("code") code: string, @Query("error") oauthError: string, @Res() response: RedirectResponse) {
     let result: "success" | "error" = "error";
+    let errorCode = "THREADS_OAUTH_CALLBACK_INVALID";
     if (!oauthError && state && code) {
-      try { await this.social.completeThreadsOAuth(state, code); result = "success"; }
+      try { await this.social.completeThreadsOAuth(state, code); result = "success"; errorCode = ""; }
       catch (error) {
-        const code = error instanceof MetaRequestError ? error.code : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
-        this.logger.warn(JSON.stringify({ event: "social.threads.oauth.callback_failed", code }));
+        errorCode = error instanceof MetaRequestError ? error.code : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
+        if (!/^[A-Z0-9_:-]{1,80}$/.test(errorCode)) errorCode = "THREADS_OAUTH_FAILED";
+        this.logger.warn(JSON.stringify({ event: "social.threads.oauth.callback_failed", code: errorCode }));
       }
     } else if (oauthError) {
-      this.logger.warn(JSON.stringify({ event: "social.threads.oauth.denied", code: "THREADS_OAUTH_DENIED" }));
+      errorCode = "THREADS_OAUTH_DENIED";
+      this.logger.warn(JSON.stringify({ event: "social.threads.oauth.denied", code: errorCode }));
     }
-    return response.redirect(302, await this.social.threadsOAuthReturnUrl(result));
+    return response.redirect(302, await this.social.threadsOAuthReturnUrl(result, errorCode));
   }
 }

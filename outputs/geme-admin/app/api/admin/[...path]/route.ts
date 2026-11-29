@@ -120,7 +120,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
     // Receipt creation can run a serializable transaction with a 60s DB timeout.
     // Let it finish and return its real result instead of aborting at the proxy's
     // generic 30s timeout while the database transaction is still in progress.
-    const timeoutMs = routePath === "social/instagram/callback"
+    const timeoutMs = ["social/instagram/callback", "social/threads/callback"].includes(routePath)
       ? 120_000
       : request.method === "POST" && routePath === "inventory/receipts" ? 75_000 : 30_000;
     const upstream = await fetch(targetUrl, {

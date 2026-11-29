@@ -24,6 +24,7 @@ export class SocialService {
   constructor(private readonly prisma: PrismaService, private readonly media: MediaAssetsService, private readonly queue: SocialPublishQueue) {}
 
   async status() {
+    const threadsConfig = socialThreadsConfig();
     const [connections, counts] = await Promise.all([
       this.prisma.socialConnection.findMany({ where: { status: { not: "DISCONNECTED" } }, select: { id: true, displayName: true, status: true, scopes: true, accounts: { where: { active: true }, select: { id: true, platform: true, remoteAccountId: true, displayName: true, username: true, linkedPageId: true, selected: true } } }, orderBy: { updatedAt: "desc" } }),
       this.prisma.socialPost.groupBy({ by: ["status"], _count: { _all: true } }),
@@ -34,7 +35,8 @@ export class SocialService {
       metaConfigured: socialMetaConfig().configured,
       instagramConfigured: socialInstagramConfig().configured && this.encryptionConfigured(),
       facebookConfigured: socialMetaConfig().configured && this.encryptionConfigured(),
-      threadsConfigured: socialThreadsConfig().configured && this.encryptionConfigured(),
+      threadsConfigured: threadsConfig.configured && this.encryptionConfigured(),
+      threadsMissingConfig: [...threadsConfig.missingVariables, ...(!this.encryptionConfigured() ? ["SOCIAL_META_ENCRYPTION_KEY"] : [])],
       encryptionConfigured: this.encryptionConfigured(),
       permissionsRequired: [...instagramScopes, ...facebookScopes, ...threadsScopes],
       accounts: connections.flatMap((connection) => connection.accounts.map((account) => ({ ...account, connectionId: connection.id, connectionName: connection.displayName, connectionStatus: connection.status, scopes: connection.scopes, canDeleteMedia: account.platform === "INSTAGRAM" && connection.scopes.includes(instagramDeleteScope), canManageComments: account.platform === "INSTAGRAM" && connection.scopes.includes(instagramCommentScope), missingScopes: (account.platform === "THREADS" ? threadsScopes : account.platform === "INSTAGRAM" ? instagramScopes : facebookScopes).filter((scope) => !connection.scopes.includes(scope)) }))),
@@ -163,14 +165,23 @@ export class SocialService {
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.threads.completeOAuth(code);
     const remoteKey = `threads:${result.userId}`;
-    const current = await this.prisma.socialConnection.findFirst({ where: { metaUserId: remoteKey, status: { not: "DISCONNECTED" } } });
-    const connection = current
-      ? await this.prisma.socialConnection.update({ where: { id: current.id }, data: { displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.token), userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
-      : await this.prisma.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.token), userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
-    await this.prisma.socialAccount.upsert({
-      where: { platform_remoteAccountId: { platform: "THREADS", remoteAccountId: result.userId } },
-      create: { connectionId: connection.id, platform: "THREADS", remoteAccountId: result.userId, displayName: result.displayName, username: result.username, accessTokenCiphertext: encryptMetaToken(result.token), active: true },
-      update: { connectionId: connection.id, displayName: result.displayName, username: result.username, accessTokenCiphertext: encryptMetaToken(result.token), active: true },
+    const tokenCiphertext = encryptMetaToken(result.token);
+    const connection = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.socialConnection.findFirst({ where: { metaUserId: remoteKey } });
+      const saved = existing
+        ? await tx.socialConnection.update({ where: { id: existing.id }, data: { displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
+        : await tx.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
+      const account = await tx.socialAccount.upsert({
+        where: { platform_remoteAccountId: { platform: "THREADS", remoteAccountId: result.userId } },
+        create: { connectionId: saved.id, platform: "THREADS", remoteAccountId: result.userId, displayName: result.displayName, username: result.username, accessTokenCiphertext: tokenCiphertext, active: true },
+        update: { connectionId: saved.id, displayName: result.displayName, username: result.username, accessTokenCiphertext: tokenCiphertext, active: true },
+      });
+      const hasSelectedDestination = await tx.socialAccount.findFirst({
+        where: { active: true, selected: true, connection: { status: "ACTIVE" } },
+        select: { id: true },
+      });
+      if (!hasSelectedDestination) await tx.socialAccount.update({ where: { id: account.id }, data: { selected: true } });
+      return saved;
     });
     this.log("threads.oauth.completed", oauthState.adminId, connection.id, { accountCount: 1 });
     return { connected: true, connectionId: connection.id, accountCount: 1 };
@@ -184,7 +195,7 @@ export class SocialService {
     return url.toString();
   }
 
-  async threadsOAuthReturnUrl(outcome: "success" | "error") { return this.threads.adminReturnUrl(outcome); }
+  async threadsOAuthReturnUrl(outcome: "success" | "error", errorCode?: string) { return this.threads.adminReturnUrl(outcome, errorCode); }
 
   async selectAccounts(actor: AdminIdentity, accountIdsInput: unknown) {
     if (!Array.isArray(accountIdsInput) || accountIdsInput.length > 30 || accountIdsInput.some((id) => typeof id !== "string" || !UUID.test(id))) throw new BadRequestException("Danh sách tài khoản không hợp lệ.");

@@ -7,17 +7,24 @@ export function socialThreadsConfig() {
   const appSecret = process.env.SOCIAL_THREADS_APP_SECRET || "";
   const redirectUri = process.env.SOCIAL_THREADS_REDIRECT_URI?.trim() || "";
   const returnUrl = process.env.SOCIAL_THREADS_ADMIN_RETURN_URL?.trim() || "";
-  const configured = Boolean(appId && appSecret && redirectUri && returnUrl);
-  if (!configured) return { configured: false as const, appId, appSecret, redirectUri, returnUrl };
+  const allowedOrigins = new Set((process.env.SOCIAL_THREADS_ADMIN_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean));
+  const missingVariables = [
+    !appId && "SOCIAL_THREADS_APP_ID",
+    !appSecret && "SOCIAL_THREADS_APP_SECRET",
+    !redirectUri && "SOCIAL_THREADS_REDIRECT_URI",
+    !returnUrl && "SOCIAL_THREADS_ADMIN_RETURN_URL",
+    process.env.NODE_ENV === "production" && !allowedOrigins.size && "SOCIAL_THREADS_ADMIN_ORIGINS",
+  ].filter((value): value is string => Boolean(value));
+  const configured = missingVariables.length === 0;
+  if (!configured) return { configured: false as const, appId, appSecret, redirectUri, returnUrl, allowedOrigins, missingVariables };
   const callback = new URL(redirectUri);
   const adminReturn = new URL(returnUrl);
   if (process.env.NODE_ENV === "production" && (callback.protocol !== "https:" || adminReturn.protocol !== "https:")) {
     throw new Error("Threads OAuth and admin return URLs must use HTTPS in production.");
   }
-  const allowedOrigins = new Set((process.env.SOCIAL_THREADS_ADMIN_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean));
-  if (process.env.NODE_ENV === "production" && !allowedOrigins.size) throw new Error("SOCIAL_THREADS_ADMIN_ORIGINS is required in production.");
   if (allowedOrigins.size && !allowedOrigins.has(adminReturn.origin)) throw new Error("SOCIAL_THREADS_ADMIN_RETURN_URL origin is not in SOCIAL_THREADS_ADMIN_ORIGINS.");
-  return { configured: true as const, appId, appSecret, redirectUri, returnUrl };
+  if (allowedOrigins.size && !allowedOrigins.has(callback.origin)) throw new Error("SOCIAL_THREADS_REDIRECT_URI origin is not in SOCIAL_THREADS_ADMIN_ORIGINS.");
+  return { configured: true as const, appId, appSecret, redirectUri, returnUrl, allowedOrigins, missingVariables };
 }
 
 type ThreadsResponse = { access_token?: string; user_id?: string; expires_in?: number; id?: string; username?: string; name?: string; error?: { code?: number } };
@@ -97,10 +104,11 @@ export class SocialThreadsClient {
     }
   }
 
-  async adminReturnUrl(outcome: "success" | "error") {
+  async adminReturnUrl(outcome: "success" | "error", errorCode?: string) {
     if (!this.config.configured) return "/";
     const url = new URL(this.config.returnUrl);
     url.searchParams.set("socialThreads", outcome);
+    if (outcome === "error" && errorCode && /^[A-Z0-9_:-]{1,80}$/.test(errorCode)) url.searchParams.set("socialThreadsError", errorCode);
     return url.toString();
   }
 

@@ -15,7 +15,10 @@ function loginUrlForOAuthReturn(searchParams: Record<string, string | string[] |
   }
   const errorCode = searchParams.socialInstagramError;
   if (typeof errorCode === "string" && /^[A-Z0-9_]{1,80}$/.test(errorCode)) query.set("socialInstagramError", errorCode);
+  const threadsErrorCode = searchParams.socialThreadsError;
+  if (typeof threadsErrorCode === "string" && /^[A-Z0-9_:-]{1,80}$/.test(threadsErrorCode)) query.set("socialThreadsError", threadsErrorCode);
   if (!query.size) return "/login";
+  query.set("view", "social");
   const returnTo = `/?${query.toString()}`;
   return `/login?returnTo=${encodeURIComponent(returnTo)}`;
 }
