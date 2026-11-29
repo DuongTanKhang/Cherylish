@@ -43,6 +43,16 @@ export class SocialController {
   @Post("posts/:id/reschedule") @RequireAdminPermissions("social.publish") reschedule(@Req() request: AdminRequest, @Param("id", new ParseUUIDPipe()) id: string) { return this.social.reschedule(request.adminIdentity, id); }
 }
 
+@Controller("admin/marketing/instagram")
+@UseGuards(AdminAuthGuard)
+export class InstagramMarketingController {
+  constructor(private readonly social: SocialService) {}
+
+  @Get("insights")
+  @RequireAdminPermissions("marketing.read")
+  insights(@Req() request: AdminRequest, @Query("days") days?: string) { return this.social.instagramMarketingInsights(request.adminIdentity, days); }
+}
+
 @Controller("social/instagram")
 export class InstagramOAuthCallbackController {
   private readonly logger = new Logger(InstagramOAuthCallbackController.name);

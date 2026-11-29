@@ -3,6 +3,7 @@ import { MetaRequestError } from "./social-meta.client.js";
 export const instagramScopes = ["instagram_basic", "instagram_content_publish"];
 export const instagramDeleteScope = "instagram_manage_contents";
 export const instagramCommentScope = "instagram_manage_comments";
+export const instagramInsightsScope = "instagram_manage_insights";
 
 export function socialInstagramConfig() {
   const appId = process.env.SOCIAL_INSTAGRAM_APP_ID?.trim() || "";
@@ -24,7 +25,8 @@ export function socialInstagramConfig() {
 
 type InstagramReply<T> = T & { error?: { code?: number; error_subcode?: number; message?: string; type?: string; fbtrace_id?: string }; error_message?: string; error_type?: string };
 type UnifiedAccount = { id: string; username?: string };
-export type InstagramMedia = { id: string; caption?: string; media_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; is_comment_enabled?: boolean; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
+export type InstagramMedia = { id: string; caption?: string; media_type?: string; media_product_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; is_comment_enabled?: boolean; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
+export type InstagramInsight = { name?: string; total_value?: { value?: number }; values?: Array<{ value?: number }> };
 
 export class SocialInstagramClient {
   private readonly config = socialInstagramConfig();
@@ -65,7 +67,7 @@ export class SocialInstagramClient {
     const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
     const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token).catch(() => ({ data: [] }));
     const optionalScopes = (grantedPermissions.data || [])
-      .filter((permission) => permission.status === "granted" && [instagramDeleteScope, instagramCommentScope].includes(permission.permission || ""))
+      .filter((permission) => permission.status === "granted" && [instagramDeleteScope, instagramCommentScope, instagramInsightsScope].includes(permission.permission || ""))
       .map((permission) => permission.permission!);
     return {
       businessId,
@@ -105,12 +107,36 @@ export class SocialInstagramClient {
 
   async mediaPage(input: { instagramId: string; token: string; after?: string | null }) {
     const result = await this.graphGet<{ data?: InstagramMedia[]; paging?: { cursors?: { after?: string }; next?: string } }>(`${encodeURIComponent(input.instagramId)}/media`, input.token, {
-      fields: "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,is_comment_enabled,children{id,media_type,media_url,thumbnail_url}",
+      fields: "id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,is_comment_enabled,children{id,media_type,media_url,thumbnail_url}",
       limit: "25",
       ...(input.after ? { after: input.after } : {}),
     });
     const nextCursor = result.paging?.cursors?.after || null;
     return { items: (result.data || []).filter((media) => typeof media.id === "string" && media.id.length > 0), nextCursor, hasMore: Boolean(result.paging?.next && nextCursor && nextCursor !== (input.after || null)) };
+  }
+
+  async accountInsights(input: { instagramId: string; token: string; since: Date; until: Date }) {
+    return this.graphGet<{ data?: InstagramInsight[] }>(`${encodeURIComponent(input.instagramId)}/insights`, input.token, {
+      metric: "accounts_engaged,comments,likes,profile_links_taps,reach,replies,reposts,saves,shares,total_interactions,views",
+      period: "day",
+      metric_type: "total_value",
+      since: String(Math.floor(input.since.getTime() / 1000)),
+      until: String(Math.floor(input.until.getTime() / 1000)),
+    });
+  }
+
+  async accountMetric(input: { instagramId: string; token: string; metric: string; since: Date; until: Date }) {
+    return this.graphGet<{ data?: InstagramInsight[] }>(`${encodeURIComponent(input.instagramId)}/insights`, input.token, {
+      metric: input.metric,
+      period: "day",
+      metric_type: "total_value",
+      since: String(Math.floor(input.since.getTime() / 1000)),
+      until: String(Math.floor(input.until.getTime() / 1000)),
+    });
+  }
+
+  async mediaInsights(input: { mediaId: string; token: string; metrics: string[] }) {
+    return this.graphGet<{ data?: InstagramInsight[] }>(`${encodeURIComponent(input.mediaId)}/insights`, input.token, { metric: input.metrics.join(",") });
   }
 
   async deleteMedia(mediaId: string, token: string) {

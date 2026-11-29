@@ -30,3 +30,26 @@
 @media(max-width:1180px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.spendForm{grid-template-columns:repeat(3,minmax(0,1fr))}.spendForm button{grid-column:3;justify-self:end}}
 @media(max-width:850px){.topGrid,.bottomGrid{grid-template-columns:1fr}.campaignList{max-height:280px}}
 @media(max-width:600px){.toolbar{align-items:stretch;flex-direction:column}.toolbar h2{font-size:22px}.controls{justify-content:flex-start;flex-wrap:wrap}.controls label{flex-basis:100%}.metrics{gap:8px}.metric{min-height:100px;padding:13px 12px}.metric strong{font-size:22px}.metric span{font-size:12px}.metric small{font-size:11px}.panelHeading{align-items:flex-start;padding:12px}.funnel{padding:14px 12px}.revenueNote{margin-right:12px;margin-left:12px}.campaignRow{grid-template-columns:minmax(95px,1fr) minmax(40px,.55fr) auto;gap:8px}.campaignNumbers small{max-width:130px}.spendForm{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px}.spendForm label:last-of-type{grid-column:1/-1}.spendForm button{grid-column:1/-1;justify-self:stretch}.tableWrap th,.tableWrap td{padding-right:9px;padding-left:9px}}
+.tabs{display:flex;align-items:center;gap:5px;width:max-content;max-width:100%;padding:4px;border:1px solid #e5ebe7;border-radius:9px;background:#edf2ef}
+.tabs button{min-height:34px;padding:0 14px;border:1px solid transparent;border-radius:6px;color:#718078;background:transparent;font:inherit;font-size:13px;font-weight:560;cursor:pointer}
+.tabs button:hover{color:#365743;background:#f8faf9}
+.tabs button:focus-visible{outline:2px solid #6c9b7d;outline-offset:2px}
+.tabs .activeTab{border-color:#e5ebe7;color:#2e6749;background:#fff;box-shadow:0 1px 3px #243a2f12}
+.instagramAccount{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:10px 13px;border:1px solid #e8eeea;border-radius:8px;background:#fff;color:#819087;font-size:13px}
+.instagramAccount strong{color:#355441;font-weight:650}
+.instagramAccount small{margin-left:auto;color:#9aa49e;font-size:12px}
+.instagramMetrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.permissionNotice{display:grid;gap:7px;padding:15px 17px;border:1px solid #ecdcb3;border-radius:8px;color:#69572c;background:#fffaf0;font-size:14px;line-height:1.55}
+.permissionNotice strong{color:#5f4d21;font-weight:650}
+.permissionNotice code{padding:2px 5px;border-radius:4px;color:#5b4d28;background:#f5edd9;font-size:12px}
+.inlineWarning{margin:12px 14px 0;padding:10px 12px;border:1px solid #f0e2bc;border-radius:6px;color:#826b32;background:#fffaf0;font-size:12px;line-height:1.5}
+.instagramPostTable table{min-width:850px}
+.postCell{min-width:240px;max-width:430px;display:flex;align-items:center;gap:10px;white-space:normal}
+.postCell img{width:46px;height:46px;flex:none;object-fit:cover;border:1px solid #e8eeea;border-radius:5px;background:#f5f7f5}
+.postCell>div{min-width:0;display:grid;gap:3px}
+.postCell strong{color:#405349;font-size:12px}
+.postCell small{display:-webkit-box;overflow:hidden;color:#859189;font-size:11px;line-height:1.4;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.postCell a{width:max-content;color:#477357;font-size:11px;text-decoration:underline;text-underline-offset:2px}
+.postCell a:focus-visible{outline:2px solid #6c9b7d;outline-offset:2px}
+@media(max-width:900px){.instagramMetrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){.tabs{width:100%}.tabs button{flex:1}.instagramAccount small{margin-left:0;flex-basis:100%}.instagramMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}.instagramPostTable{margin-right:-12px;margin-left:-12px;width:calc(100% + 24px);padding:0 12px}.instagramPostTable table{min-width:780px}}

@@ -7,7 +7,7 @@ import { MediaAssetsService } from "../media/media-assets.service.js";
 import { SocialPublishQueue } from "./social.queue.js";
 import { aggregateSocialStatus, approvedSnapshotHash, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, facebookScopes, MetaRequestError, SocialMetaClient, socialMetaConfig } from "./social-meta.client.js";
-import { instagramCommentScope, instagramDeleteScope, instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
+import { instagramCommentScope, instagramDeleteScope, instagramInsightsScope, instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
 import { SocialThreadsClient, socialThreadsConfig } from "./social-threads.client.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
@@ -223,6 +223,109 @@ export class SocialService {
     }
     this.log("instagram.media_viewed", actor.id, account.id, { fetched: page.items.length, hasMore: page.hasMore });
     return { account: account.username ? `@${account.username}` : account.remoteAccountId, items: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore, canDelete: account.connection.scopes.includes(instagramDeleteScope), canManageComments: account.connection.scopes.includes(instagramCommentScope) };
+  }
+
+  async instagramMarketingInsights(actor: AdminIdentity, daysInput: unknown) {
+    const days = typeof daysInput === "string" ? Number(daysInput) : daysInput;
+    if (![7, 30, 90].includes(days as number)) throw new BadRequestException("Khoảng thời gian Instagram phải là 7, 30 hoặc 90 ngày.");
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, remoteAccountId: true, username: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối. Vào Quản lý tài khoản để chọn tài khoản trước.");
+    const scopes = account.connection.scopes;
+    if (!scopes.includes(instagramInsightsScope)) {
+      return { account: account.username ? `@${account.username}` : account.remoteAccountId, days, insightsAvailable: false, requiredScope: instagramInsightsScope, metrics: {}, posts: [], postsError: null };
+    }
+
+    const token = decryptMetaToken(account.accessTokenCiphertext);
+    const until = new Date();
+    const since = new Date(until.getTime() - (days as number) * 86400000);
+    let summary: Awaited<ReturnType<SocialInstagramClient["accountInsights"]>>;
+    try { summary = await this.instagram.accountInsights({ instagramId: account.remoteAccountId, token, since, until }); }
+    catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_INSIGHTS_FETCH_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.account_insights_failed", adminId: actor.id, accountId: account.id, code }));
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_200") throw new ConflictException("Meta từ chối quyền đọc Insights. Kiểm tra quyền instagram_manage_insights và kết nối lại tài khoản.");
+      throw new ServiceUnavailableException(`Không đọc được Insights Instagram (${code}). Kiểm tra quyền Meta và thử làm mới.`);
+    }
+
+    const metrics: Record<string, number | null> = {};
+    for (const result of summary.data || []) {
+      if (!result.name) continue;
+      const value = result.total_value?.value ?? result.values?.[0]?.value;
+      metrics[result.name] = typeof value === "number" && Number.isFinite(value) ? value : null;
+    }
+    // Profile views appear in some supported Graph API versions, but are not
+    // listed in the current metric matrix for every login flow. Query separately
+    // so an unsupported metric cannot make the supported account report fail.
+    try {
+      const profileViews = await this.instagram.accountMetric({ instagramId: account.remoteAccountId, token, metric: "profile_views", since, until });
+      const value = profileViews.data?.find((result) => result.name === "profile_views");
+      const count = value?.total_value?.value ?? value?.values?.[0]?.value;
+      metrics.profile_views = typeof count === "number" && Number.isFinite(count) ? count : null;
+    } catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_PROFILE_VIEWS_UNAVAILABLE";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.profile_views_unavailable", adminId: actor.id, accountId: account.id, code }));
+      metrics.profile_views = null;
+    }
+
+    let media: Awaited<ReturnType<SocialInstagramClient["mediaPage"]>> | null = null;
+    let postsError: string | null = null;
+    try { media = await this.instagram.mediaPage({ instagramId: account.remoteAccountId, token }); }
+    catch (error) {
+      postsError = error instanceof MetaRequestError ? error.code : "INSTAGRAM_MEDIA_FETCH_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.media_insights_list_failed", adminId: actor.id, accountId: account.id, code: postsError }));
+    }
+
+    const recentMedia = (media?.items || []).filter((item) => item.media_product_type === "FEED" || item.media_product_type === "REELS" || (!item.media_product_type && ["IMAGE", "VIDEO", "CAROUSEL_ALBUM"].includes(item.media_type || ""))).slice(0, 8);
+    const posts: Array<Record<string, unknown>> = [];
+    for (let index = 0; index < recentMedia.length; index += 3) {
+      const batch = recentMedia.slice(index, index + 3);
+      const rows = await Promise.all(batch.map(async (item) => {
+        const mediaProductType = item.media_product_type || (item.media_type === "VIDEO" ? "REELS" : "FEED");
+        const isFeed = mediaProductType === "FEED";
+        const requested = isFeed
+          ? ["views", "reach", "total_interactions", "likes", "comments", "saved", "shares", "reposts", "profile_visits", "follows"]
+          : ["views", "reach", "total_interactions", "likes", "comments", "saved", "shares", "reposts"];
+        let data: Awaited<ReturnType<SocialInstagramClient["mediaInsights"]>> | null = null;
+        let insightsError: string | null = null;
+        try { data = await this.instagram.mediaInsights({ mediaId: item.id, token, metrics: requested }); }
+        catch (error) {
+          insightsError = error instanceof MetaRequestError ? error.code : "INSTAGRAM_MEDIA_INSIGHTS_FAILED";
+          // Fall back to the core views/reach metrics if a Graph version or media
+          // type does not support one of the optional interaction metrics.
+          try {
+            data = await this.instagram.mediaInsights({ mediaId: item.id, token, metrics: ["views", "reach", "total_interactions", ...(isFeed ? ["profile_visits"] : [])] });
+            insightsError = null;
+          } catch (fallbackError) {
+            insightsError = fallbackError instanceof MetaRequestError ? fallbackError.code : insightsError;
+          }
+        }
+        const postMetrics: Record<string, number | null> = {};
+        for (const result of data?.data || []) {
+          if (!result.name) continue;
+          const value = result.total_value?.value ?? result.values?.[0]?.value;
+          postMetrics[result.name] = typeof value === "number" && Number.isFinite(value) ? value : null;
+        }
+        return {
+          id: item.id,
+          caption: item.caption || "",
+          mediaType: item.media_type || "",
+          mediaProductType,
+          mediaUrl: item.media_type === "VIDEO" ? item.thumbnail_url || null : item.media_url || item.thumbnail_url || null,
+          permalink: item.permalink || null,
+          timestamp: item.timestamp || null,
+          metrics: postMetrics,
+          insightsError,
+        };
+      }));
+      posts.push(...rows);
+    }
+
+    this.log("instagram.marketing_insights_viewed", actor.id, account.id, { days, posts: posts.length, postInsightErrors: posts.filter((post) => post.insightsError).length });
+    return { account: account.username ? `@${account.username}` : account.remoteAccountId, days, from: since.toISOString(), to: until.toISOString(), insightsAvailable: true, metrics, posts, postsError };
   }
 
   async deleteInstagramMedia(actor: AdminIdentity, mediaIdInput: unknown) {
