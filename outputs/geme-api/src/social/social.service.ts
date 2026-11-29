@@ -124,12 +124,25 @@ export class SocialService {
         : await tx.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
       const accountIds = result.accounts.map((account) => account.userId);
       await tx.socialAccount.updateMany({ where: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: { notIn: accountIds } }, data: { active: false } });
+      let firstAccountId: string | null = null;
       for (const account of result.accounts) {
-        await tx.socialAccount.upsert({
+        const savedAccount = await tx.socialAccount.upsert({
           where: { platform_remoteAccountId: { platform: "INSTAGRAM", remoteAccountId: account.userId } },
           create: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: account.userId, displayName: account.displayName, username: account.username, accessTokenCiphertext: tokenCiphertext, active: true },
           update: { connectionId: saved.id, displayName: account.displayName, username: account.username, linkedPageId: null, accessTokenCiphertext: tokenCiphertext, active: true },
         });
+        if (!firstAccountId) firstAccountId = savedAccount.id;
+      }
+      // A successful OAuth connection otherwise leaves every destination unchecked,
+      // so the connected Instagram account never appears in the post composer.
+      // Choose the first account only when the admin has not already selected any
+      // active destination; keep existing choices untouched on reconnects.
+      const hasSelectedDestination = await tx.socialAccount.findFirst({
+        where: { active: true, selected: true, connection: { status: "ACTIVE" } },
+        select: { id: true },
+      });
+      if (!hasSelectedDestination && firstAccountId) {
+        await tx.socialAccount.update({ where: { id: firstAccountId }, data: { selected: true } });
       }
       return saved;
     });
