@@ -349,7 +349,7 @@ export default function SocialWorkspace() {
   }
   const loadErrorMessages = [loadErrors.status, loadErrors.posts].filter(Boolean);
   const hasStaleData = Boolean((status && loadErrors.status) || (posts.length && loadErrors.posts));
-  const instagramStatusText = !status?.instagramConfigured ? (!status?.encryptionConfigured ? "Thiếu khóa mã hóa token trên máy chủ" : "Instagram App chưa được cấu hình") : "Sẵn sàng kết nối trực tiếp bằng Instagram";
+  const instagramStatusText = !status?.instagramConfigured ? (!status?.encryptionConfigured ? "Thiếu khóa mã hóa token trên máy chủ" : "Instagram App chưa được cấu hình") : "Sẵn sàng kết nối qua Instagram Unified Login của Meta";
   const facebookStatusText = !status?.facebookConfigured ? (!status?.encryptionConfigured ? "Thiếu khóa mã hóa token trên máy chủ" : "Facebook App chưa được cấu hình") : "Sẵn sàng kết nối Facebook Page";
   const reviewCount = status && status.metrics.failed !== undefined && status.metrics.unknown !== undefined && status.metrics.partial !== undefined ? status.metrics.failed + status.metrics.unknown + status.metrics.partial : undefined;
   const metricValue = (value?: number) => value === undefined ? "—" : value.toLocaleString("vi-VN");

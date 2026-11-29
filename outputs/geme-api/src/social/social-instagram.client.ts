@@ -44,7 +44,6 @@ export class SocialInstagramClient {
     const tokenUrl = new URL(this.graph("oauth/access_token"));
     tokenUrl.searchParams.set("client_id", this.config.appId);
     tokenUrl.searchParams.set("client_secret", this.config.appSecret);
-    tokenUrl.searchParams.set("redirect_uri", this.config.redirectUri);
     tokenUrl.searchParams.set("code", code);
     const tokenReply = await this.call<{ access_token?: string; token_type?: string; expires_in?: number }>(tokenUrl);
     if (!tokenReply.access_token) throw new MetaRequestError("INSTAGRAM_OAUTH_TOKEN_INVALID", false);
