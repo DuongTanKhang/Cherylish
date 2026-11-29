@@ -6,7 +6,8 @@ import { Prisma, PrismaClient } from "../generated/prisma/client.js";
 import { MediaStorageService } from "../media/media-storage.service.js";
 import { redisConnectionOptions } from "../queue/redis-connection.js";
 import { approvedSnapshotHash, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash } from "./social.contract.js";
-import { decryptMetaToken, MetaRequestError, SocialMetaClient, type MetaPublishResult } from "./social-meta.client.js";
+import { decryptMetaToken, encryptMetaToken, MetaRequestError, SocialMetaClient, type MetaPublishResult } from "./social-meta.client.js";
+import { SocialThreadsClient } from "./social-threads.client.js";
 import { SOCIAL_PUBLISH_QUEUE, type SocialPublishPayload } from "./social.queue.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
@@ -16,6 +17,7 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required for the social publi
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
 const media = new MediaStorageService();
 const meta = new SocialMetaClient();
+const threads = new SocialThreadsClient();
 const queue = new Queue<SocialPublishPayload>(SOCIAL_PUBLISH_QUEUE, { connection: redisConnectionOptions(true), defaultJobOptions: { attempts: 1, removeOnComplete: { age: 86_400, count: 3000 }, removeOnFail: { age: 604_800, count: 5000 } } });
 
 function aggregate(statuses: string[]) {
@@ -59,8 +61,8 @@ async function publish(job: Job<SocialPublishPayload>) {
     const snapshotHash = approvedSnapshotHash(approvedTargets.map((item) => ({ accountId: item.accountId || "", platform: item.platform, caption: item.caption, linkUrl: item.linkUrl, mediaAssetId: item.mediaAssetId })));
     if (!target.approvedPayloadHash || target.approvedPayloadHash !== currentHash || !target.post.approvedSnapshotHash || target.post.approvedSnapshotHash !== snapshotHash) return rejectTarget("APPROVAL_SNAPSHOT_STALE");
     if (!account.active || !account.selected || account.connection.status !== "ACTIVE" || account.accessTokenCiphertext === "DISCONNECTED") return rejectTarget("META_CONNECTION_INACTIVE");
-    const requiredScopes = target.platform === "INSTAGRAM"
-      ? ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "instagram_basic", "instagram_content_publish"]
+    const requiredScopes = target.platform === "THREADS" ? ["threads_basic", "threads_content_publish"] : target.platform === "INSTAGRAM"
+      ? ["pages_show_list", "instagram_basic", "instagram_content_publish"]
       : ["pages_show_list", "pages_read_engagement", "pages_manage_posts"];
     if (requiredScopes.some((scope) => !account.connection.scopes.includes(scope))) {
       return rejectTarget("META_PERMISSION_MISSING");
@@ -97,10 +99,27 @@ async function publish(job: Job<SocialPublishPayload>) {
 
   let externalResult: MetaPublishResult | null = null;
   try {
-    const token = decryptMetaToken(claim.account.accessTokenCiphertext);
+    let token = decryptMetaToken(claim.account.accessTokenCiphertext);
+    const tokenExpiresAt = claim.account.connection.userTokenExpiresAt;
+    if (claim.platform === "THREADS" && tokenExpiresAt && tokenExpiresAt.getTime() > Date.now() + 60 * 60_000 && tokenExpiresAt.getTime() < Date.now() + 7 * 24 * 60 * 60_000) {
+      const refreshed = await threads.refreshToken(token);
+      token = refreshed.token;
+      await prisma.$transaction([
+        prisma.socialConnection.update({ where: { id: claim.account.connectionId }, data: { userTokenCiphertext: encryptMetaToken(token), userTokenExpiresAt: refreshed.expiresAt } }),
+        prisma.socialAccount.update({ where: { id: claim.account.id }, data: { accessTokenCiphertext: encryptMetaToken(token) } }),
+      ]);
+    }
     const imageUrl = claim.mediaAsset ? media.publicUrl(claim.mediaAsset.objectKey || "") : null;
     if (claim.mediaAsset && !imageUrl) throw new MetaRequestError("SOCIAL_MEDIA_CDN_NOT_CONFIGURED", false);
-    externalResult = claim.platform === "INSTAGRAM"
+    externalResult = claim.platform === "THREADS"
+      ? await threads.publish({ userId: claim.account.remoteAccountId, token, caption: claim.caption, imageUrl, onContainerCreated: async (containerId) => {
+        await prisma.$transaction(async (tx) => {
+          const targetSaved = await tx.socialPostTarget.updateMany({ where: { id: targetId, status: "PUBLISHING", approvedRevision: revision }, data: { remoteContainerId: containerId } });
+          const attemptSaved = await tx.socialPublishAttempt.updateMany({ where: { targetId, revision, attemptNumber: claim.attemptNumber, status: "RUNNING" }, data: { remoteContainerId: containerId } });
+          if (targetSaved.count !== 1 || attemptSaved.count !== 1) throw new Error("SOCIAL_CONTAINER_AUDIT_SAVE_FAILED");
+        });
+      } })
+      : claim.platform === "INSTAGRAM"
       ? await meta.publishInstagram({ instagramId: claim.account.remoteAccountId, token, caption: claim.caption, imageUrl: imageUrl!, onContainerCreated: async (containerId) => {
         await prisma.$transaction(async (tx) => {
           const targetSaved = await tx.socialPostTarget.updateMany({ where: { id: targetId, status: "PUBLISHING", approvedRevision: revision }, data: { remoteContainerId: containerId } });
@@ -110,7 +129,7 @@ async function publish(job: Job<SocialPublishPayload>) {
       } })
       : await meta.publishFacebook({ pageId: claim.account.remoteAccountId, token, caption: claim.caption, linkUrl: claim.linkUrl, imageUrl });
     let permalink: string | null = null;
-    try { permalink = await meta.permalink(externalResult.mediaId, token); } catch { /* The publish result remains successful if permalink lookup fails. */ }
+    if (claim.platform !== "THREADS") try { permalink = await meta.permalink(externalResult.mediaId, token); } catch { /* The publish result remains successful if permalink lookup fails. */ }
     await prisma.$transaction([
       prisma.socialPostTarget.update({ where: { id: targetId }, data: { status: "PUBLISHED", remoteContainerId: externalResult.containerId || null, remoteMediaId: externalResult.mediaId, permalink, publishedAt: new Date(), lastErrorCode: null, publishRequestedAt: null, nextAttemptAt: null } }),
       prisma.socialPublishAttempt.update({ where: { targetId_revision_attemptNumber: { targetId, revision, attemptNumber: claim.attemptNumber } }, data: { status: "SUCCEEDED", remoteContainerId: externalResult.containerId || null, remoteMediaId: externalResult.mediaId, finishedAt: new Date() } }),

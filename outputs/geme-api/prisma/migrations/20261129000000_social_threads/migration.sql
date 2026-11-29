@@ -1,0 +1,2 @@
+ALTER TYPE "social_platform" ADD VALUE IF NOT EXISTS 'THREADS';
+ALTER TABLE "social_oauth_states" ADD COLUMN "provider" VARCHAR(20) NOT NULL DEFAULT 'META';

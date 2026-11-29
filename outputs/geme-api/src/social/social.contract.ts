@@ -2,7 +2,7 @@ import { BadRequestException } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { calculateCheckoutPrice, getCheckoutPromotionValue, type CheckoutPromotion } from "../commerce/checkout-pricing.js";
 
-export type SocialPlatformName = "FACEBOOK_PAGE" | "INSTAGRAM";
+export type SocialPlatformName = "FACEBOOK_PAGE" | "INSTAGRAM" | "THREADS";
 export type SocialLinkSourceName = "NONE" | "PRODUCT" | "MANUAL";
 export type SocialTargetInput = { accountId: string | null; platform: SocialPlatformName; caption: string; linkUrl: string | null; linkSource: SocialLinkSourceName; mediaAssetId: string | null };
 
@@ -60,8 +60,9 @@ export function normalizeSocialTargets(value: unknown): SocialTargetInput[] {
     const row = item as Record<string, unknown>;
     const accountId = typeof row.accountId === "string" && row.accountId.trim() ? row.accountId.trim() : null;
     if (accountId && !UUID.test(accountId)) throw new BadRequestException("Tài khoản mạng xã hội không hợp lệ.");
-    if (row.platform !== "FACEBOOK_PAGE" && row.platform !== "INSTAGRAM") throw new BadRequestException("Chỉ hỗ trợ Facebook Page và Instagram Professional.");
-    const caption = boundedText(row.caption, "Nội dung", 2200, row.platform === "INSTAGRAM");
+    if (row.platform !== "FACEBOOK_PAGE" && row.platform !== "INSTAGRAM" && row.platform !== "THREADS") throw new BadRequestException("Kênh mạng xã hội không hợp lệ.");
+    const caption = boundedText(row.caption, "Nội dung", row.platform === "THREADS" ? 500 : 2200, row.platform !== "FACEBOOK_PAGE");
+    if (row.platform === "THREADS" && Buffer.byteLength(caption, "utf8") > 500) throw new BadRequestException("Nội dung Threads tối đa 500 byte UTF-8 (emoji có thể chiếm nhiều byte).");
     const declaredSource = row.linkSource === "PRODUCT" || row.linkSource === "MANUAL" || row.linkSource === "NONE" ? row.linkSource : null;
     const linkSource = declaredSource || (row.linkUrl ? "MANUAL" : "NONE");
     const linkUrl = linkSource === "PRODUCT" ? null : safeGEMEUrl(row.linkUrl);

@@ -17,6 +17,7 @@ export class SocialController {
   @Get("status") status() { return this.social.status(); }
   @Get("accounts") accounts() { return this.social.accounts(); }
   @Post("meta/authorize") @RequireAdminPermissions("social.connect") authorize(@Req() request: AdminRequest) { return this.social.startOAuth(request.adminIdentity); }
+  @Post("threads/authorize") @RequireAdminPermissions("social.connect") authorizeThreads(@Req() request: AdminRequest) { return this.social.startThreadsOAuth(request.adminIdentity); }
   @Patch("accounts/selection") @RequireAdminPermissions("social.connect") selectAccounts(@Req() request: AdminRequest, @Body() body: Record<string, unknown>) { return this.social.selectAccounts(request.adminIdentity, body?.accountIds); }
   @Post("connections/:id/disconnect") @RequireAdminPermissions("social.connect") disconnect(@Req() request: AdminRequest, @Param("id", new ParseUUIDPipe()) id: string) { return this.social.disconnect(request.adminIdentity, id); }
   @Get("products") products(@Query("search") search?: string) { return this.social.products(search); }
@@ -57,5 +58,27 @@ export class SocialOAuthCallbackController {
       this.logger.warn(JSON.stringify({ event: "social.oauth.denied", code: "META_OAUTH_DENIED" }));
     }
     return response.redirect(302, await this.social.oauthReturnUrl(result));
+  }
+}
+
+@Controller("social/threads")
+export class ThreadsOAuthCallbackController {
+  private readonly logger = new Logger(ThreadsOAuthCallbackController.name);
+
+  constructor(private readonly social: SocialService) {}
+
+  @Get("callback")
+  async callback(@Query("state") state: string, @Query("code") code: string, @Query("error") oauthError: string, @Res() response: RedirectResponse) {
+    let result: "success" | "error" = "error";
+    if (!oauthError && state && code) {
+      try { await this.social.completeThreadsOAuth(state, code); result = "success"; }
+      catch (error) {
+        const code = error instanceof MetaRequestError ? error.code : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
+        this.logger.warn(JSON.stringify({ event: "social.threads.oauth.callback_failed", code }));
+      }
+    } else if (oauthError) {
+      this.logger.warn(JSON.stringify({ event: "social.threads.oauth.denied", code: "THREADS_OAUTH_DENIED" }));
+    }
+    return response.redirect(302, await this.social.threadsOAuthReturnUrl(result));
   }
 }

@@ -1,0 +1,69 @@
+services:
+  - type: web
+    name: cherylish-admin
+    runtime: docker
+    plan: free
+    dockerfilePath: ./outputs/geme-admin-bundle/Dockerfile
+    dockerContext: .
+    healthCheckPath: /login
+    envVars:
+      - key: PORT
+        value: "3001"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      - key: DB_POOL_MAX
+        value: "5"
+      - key: REDIS_URL
+        sync: false
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_AUTH_JWT_SECRET
+        generateValue: true
+      - key: GEME_ORDER_EMAIL_API_KEY
+        generateValue: true
+      - key: GEME_API_BASE_URL
+        value: http://127.0.0.1:4000/api/v1
+      - key: CORS_ORIGINS
+        value: https://cherylish-admin.onrender.com
+      - key: MEDIA_STORAGE_PROVIDER
+        value: database
+      - key: LOYVERSE_ENABLED
+        value: "true"
+      - key: LOYVERSE_ACCESS_TOKEN
+        sync: false
+      - key: LOYVERSE_STORE_ID
+        sync: false
+      - key: SOCIAL_META_APP_ID
+        sync: false
+      - key: SOCIAL_META_APP_SECRET
+        sync: false
+      - key: SOCIAL_META_REDIRECT_URI
+        sync: false
+      - key: SOCIAL_META_GRAPH_API_VERSION
+        sync: false
+      - key: SOCIAL_META_ADMIN_RETURN_URL
+        sync: false
+      - key: SOCIAL_META_ADMIN_ORIGINS
+        sync: false
+      - key: SOCIAL_META_ENCRYPTION_KEY
+        sync: false
+      - key: SOCIAL_THREADS_APP_ID
+        sync: false
+      - key: SOCIAL_THREADS_APP_SECRET
+        sync: false
+      - key: SOCIAL_THREADS_REDIRECT_URI
+        sync: false
+      - key: SOCIAL_THREADS_ADMIN_RETURN_URL
+        sync: false
+      - key: SOCIAL_THREADS_ADMIN_ORIGINS
+        sync: false
+      - key: VIETTELPOST_ENABLED
+        value: "false"

@@ -89,6 +89,7 @@
 .social-platform-mark { display: grid; width: 38px; height: 38px; flex: none; place-items: center; border-radius: 50%; color: #fff; font: 700 20px/1 var(--sans); }
 .social-platform-mark.facebook { background: #4079ca; }
 .social-platform-mark.instagram { background: linear-gradient(135deg, #684ab0, #dc5278 60%, #e6a34b); }
+.social-platform-mark.threads { color: #111; background: #e9e9e9; }
 .social-platform-mark.small { width: 28px; height: 28px; font-size: 15px; }
 .social-panel-title .social-text-button { margin-top: 8px; }
 .social-recent { margin-bottom: 16px; }

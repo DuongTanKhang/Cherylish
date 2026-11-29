@@ -1,5 +1,7 @@
 import { createHmac, createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
+const instagramScopes = ["pages_show_list", "instagram_basic", "instagram_content_publish"];
+
 export type MetaPage = { id: string; name: string; accessToken: string; instagram?: { id: string; username?: string } | null };
 export type MetaPublishResult = { containerId?: string; mediaId: string; permalink?: string | null };
 export type MetaReconciliationResult = { decision: "CONFIRMED_PUBLISHED" | "CONFIRMED_NOT_PUBLISHED" | "UNRESOLVED"; remoteId: string | null; permalink: string | null; publishedAt: Date | null; code: string };
@@ -66,7 +68,7 @@ export class SocialMetaClient {
     url.searchParams.set("redirect_uri", this.config.redirectUri);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("state", state);
-    url.searchParams.set("scope", ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "instagram_basic", "instagram_content_publish"].join(","));
+    url.searchParams.set("scope", instagramScopes.join(","));
     return url.toString();
   }
 
@@ -84,7 +86,7 @@ export class SocialMetaClient {
       displayName: (profile.name || "Meta account").slice(0, 180),
       userToken: long.access_token,
       userTokenExpiresAt: long.expires_in ? new Date(Date.now() + Number(long.expires_in) * 1000) : null,
-      scopes: (permissions.data || []).filter((item) => item.status === "granted").map((item) => item.permission).filter((item) => ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "instagram_basic", "instagram_content_publish"].includes(item)),
+      scopes: (permissions.data || []).filter((item) => item.status === "granted").map((item) => item.permission).filter((item) => instagramScopes.includes(item)),
       pages: (pageResult.data || []).filter((page) => page.id && page.access_token).map((page) => ({ id: page.id, name: (page.name || "Facebook Page").slice(0, 180), accessToken: page.access_token!, instagram: page.instagram_business_account || null })) as MetaPage[],
     };
   }

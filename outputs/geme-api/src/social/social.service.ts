@@ -7,15 +7,18 @@ import { MediaAssetsService } from "../media/media-assets.service.js";
 import { SocialPublishQueue } from "./social.queue.js";
 import { aggregateSocialStatus, approvedSnapshotHash, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, MetaRequestError, SocialMetaClient, socialMetaConfig } from "./social-meta.client.js";
+import { SocialThreadsClient, socialThreadsConfig } from "./social-threads.client.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
-const requiredScopes = ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "instagram_basic", "instagram_content_publish"];
+const requiredScopes = ["pages_show_list", "instagram_basic", "instagram_content_publish"];
+const threadsScopes = ["threads_basic", "threads_content_publish"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class SocialService {
   private readonly logger = new Logger(SocialService.name);
   private readonly meta = new SocialMetaClient();
+  private readonly threads = new SocialThreadsClient();
 
   constructor(private readonly prisma: PrismaService, private readonly media: MediaAssetsService, private readonly queue: SocialPublishQueue) {}
 
@@ -28,9 +31,10 @@ export class SocialService {
     return {
       configured: socialMetaConfig().configured && this.encryptionConfigured(),
       metaConfigured: socialMetaConfig().configured,
+      threadsConfigured: socialThreadsConfig().configured && this.encryptionConfigured(),
       encryptionConfigured: this.encryptionConfigured(),
-      permissionsRequired: requiredScopes,
-      accounts: connections.flatMap((connection) => connection.accounts.map((account) => ({ ...account, connectionId: connection.id, connectionName: connection.displayName, connectionStatus: connection.status, scopes: connection.scopes, missingScopes: (account.platform === "INSTAGRAM" ? requiredScopes : requiredScopes.slice(0, 3)).filter((scope) => !connection.scopes.includes(scope)) }))),
+      permissionsRequired: [...requiredScopes, ...threadsScopes],
+      accounts: connections.flatMap((connection) => connection.accounts.map((account) => ({ ...account, connectionId: connection.id, connectionName: connection.displayName, connectionStatus: connection.status, scopes: connection.scopes, missingScopes: (account.platform === "THREADS" ? threadsScopes : account.platform === "INSTAGRAM" ? requiredScopes : requiredScopes.slice(0, 3)).filter((scope) => !connection.scopes.includes(scope)) }))),
       metrics: { drafts: byStatus.DRAFT || 0, scheduled: byStatus.SCHEDULED || 0, published: byStatus.PUBLISHED || 0, partial: byStatus.PARTIAL || 0, failed: byStatus.FAILED || 0, unknown: byStatus.UNKNOWN || 0 },
     };
   }
@@ -46,31 +50,36 @@ export class SocialService {
     return { authorizationUrl: this.meta.authorizationUrl(state), expiresInSeconds: 600 };
   }
 
+  async startThreadsOAuth(actor: AdminIdentity) {
+    if (!socialThreadsConfig().configured) throw new ServiceUnavailableException("Threads OAuth chưa cấu hình đầy đủ ở server.");
+    try { encryptMetaToken("configuration-check"); } catch { throw new ServiceUnavailableException("SOCIAL_META_ENCRYPTION_KEY chưa cấu hình đúng (cần khóa base64 32 byte)."); }
+    const state = randomBytes(32).toString("base64url");
+    const stateHash = createHash("sha256").update(state).digest("hex");
+    await this.prisma.socialOAuthState.create({ data: { stateHash, adminId: actor.id, provider: "THREADS", expiresAt: new Date(Date.now() + 10 * 60_000) } });
+    await this.prisma.socialOAuthState.deleteMany({ where: { OR: [{ expiresAt: { lt: new Date() } }, { consumedAt: { not: null } }] } });
+    return { authorizationUrl: this.threads.authorizationUrl(state), expiresInSeconds: 600 };
+  }
+
   async completeOAuth(stateInput: unknown, codeInput: unknown) {
     const state = typeof stateInput === "string" ? stateInput.slice(0, 256) : "";
     const code = typeof codeInput === "string" ? codeInput.slice(0, 4096) : "";
     if (!state || !code) throw new BadRequestException("Meta OAuth callback thiếu mã xác thực hoặc state.");
     const stateHash = createHash("sha256").update(state).digest("hex");
     const now = new Date();
-    const consumed = await this.prisma.socialOAuthState.updateMany({ where: { stateHash, consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
+    const consumed = await this.prisma.socialOAuthState.updateMany({ where: { stateHash, provider: "META", consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
     if (consumed.count !== 1) throw new ConflictException("Meta OAuth state đã hết hạn hoặc đã được sử dụng. Hãy bắt đầu kết nối lại.");
     const oauthState = await this.prisma.socialOAuthState.findUnique({ where: { stateHash }, select: { adminId: true, admin: { select: { isActive: true, role: true } } } });
     if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Meta OAuth.");
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.meta.completeOAuth(code);
     const missing = requiredScopes.filter((scope) => !result.scopes.includes(scope));
-    if (!result.pages.length) throw new ConflictException("Tài khoản Meta chưa cấp quyền truy cập Facebook Page nào. Kiểm tra quyền và Page được chọn trong hộp thoại Meta.");
+    if (!result.pages.some((page) => page.instagram?.id)) throw new ConflictException("Chưa tìm thấy Instagram chuyên nghiệp được liên kết với một Facebook Page. Kiểm tra loại tài khoản Instagram, Page liên kết và quyền đã cấp.");
     const current = await this.prisma.socialConnection.findFirst({ where: { metaUserId: result.metaUserId, status: { not: "DISCONNECTED" } } });
     const connection = current
       ? await this.prisma.socialConnection.update({ where: { id: current.id }, data: { displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.userToken), userTokenExpiresAt: result.userTokenExpiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
       : await this.prisma.socialConnection.create({ data: { metaUserId: result.metaUserId, displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.userToken), userTokenExpiresAt: result.userTokenExpiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
     await this.prisma.socialAccount.updateMany({ where: { connectionId: connection.id }, data: { active: false, selected: false } });
     for (const page of result.pages) {
-      await this.prisma.socialAccount.upsert({
-        where: { platform_remoteAccountId: { platform: "FACEBOOK_PAGE", remoteAccountId: page.id } },
-        create: { connectionId: connection.id, platform: "FACEBOOK_PAGE", remoteAccountId: page.id, displayName: page.name, linkedPageId: page.id, accessTokenCiphertext: encryptMetaToken(page.accessToken), active: true },
-        update: { connectionId: connection.id, displayName: page.name, linkedPageId: page.id, accessTokenCiphertext: encryptMetaToken(page.accessToken), active: true },
-      });
       if (page.instagram?.id) {
         await this.prisma.socialAccount.upsert({
           where: { platform_remoteAccountId: { platform: "INSTAGRAM", remoteAccountId: page.instagram.id } },
@@ -79,8 +88,34 @@ export class SocialService {
         });
       }
     }
-    this.log("oauth.completed", oauthState.adminId, connection.id, { pageCount: result.pages.length, instagramCount: result.pages.filter((page) => page.instagram).length, missingPermissionCount: missing.length });
-    return { connected: true, connectionId: connection.id, accountCount: result.pages.length + result.pages.filter((page) => page.instagram).length, missingPermissions: missing };
+    this.log("oauth.completed", oauthState.adminId, connection.id, { instagramCount: result.pages.filter((page) => page.instagram).length, missingPermissionCount: missing.length });
+    return { connected: true, connectionId: connection.id, accountCount: result.pages.filter((page) => page.instagram).length, missingPermissions: missing };
+  }
+
+  async completeThreadsOAuth(stateInput: unknown, codeInput: unknown) {
+    const state = typeof stateInput === "string" ? stateInput.slice(0, 256) : "";
+    const code = typeof codeInput === "string" ? codeInput.slice(0, 4096) : "";
+    if (!state || !code) throw new BadRequestException("Threads OAuth callback thiếu mã xác thực hoặc state.");
+    const stateHash = createHash("sha256").update(state).digest("hex");
+    const now = new Date();
+    const consumed = await this.prisma.socialOAuthState.updateMany({ where: { stateHash, provider: "THREADS", consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
+    if (consumed.count !== 1) throw new ConflictException("Threads OAuth state đã hết hạn hoặc đã được sử dụng. Hãy bắt đầu kết nối lại.");
+    const oauthState = await this.prisma.socialOAuthState.findUnique({ where: { stateHash }, select: { adminId: true, admin: { select: { isActive: true, role: true } } } });
+    if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Threads OAuth.");
+    if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
+    const result = await this.threads.completeOAuth(code);
+    const remoteKey = `threads:${result.userId}`;
+    const current = await this.prisma.socialConnection.findFirst({ where: { metaUserId: remoteKey, status: { not: "DISCONNECTED" } } });
+    const connection = current
+      ? await this.prisma.socialConnection.update({ where: { id: current.id }, data: { displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.token), userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
+      : await this.prisma.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.token), userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
+    await this.prisma.socialAccount.upsert({
+      where: { platform_remoteAccountId: { platform: "THREADS", remoteAccountId: result.userId } },
+      create: { connectionId: connection.id, platform: "THREADS", remoteAccountId: result.userId, displayName: result.displayName, username: result.username, accessTokenCiphertext: encryptMetaToken(result.token), active: true },
+      update: { connectionId: connection.id, displayName: result.displayName, username: result.username, accessTokenCiphertext: encryptMetaToken(result.token), active: true },
+    });
+    this.log("threads.oauth.completed", oauthState.adminId, connection.id, { accountCount: 1 });
+    return { connected: true, connectionId: connection.id, accountCount: 1 };
   }
 
   async oauthReturnUrl(outcome: "success" | "error") {
@@ -90,6 +125,8 @@ export class SocialService {
     url.searchParams.set("socialMeta", outcome);
     return url.toString();
   }
+
+  async threadsOAuthReturnUrl(outcome: "success" | "error") { return this.threads.adminReturnUrl(outcome); }
 
   async selectAccounts(actor: AdminIdentity, accountIdsInput: unknown) {
     if (!Array.isArray(accountIdsInput) || accountIdsInput.length > 30 || accountIdsInput.some((id) => typeof id !== "string" || !UUID.test(id))) throw new BadRequestException("Danh sách tài khoản không hợp lệ.");
@@ -298,9 +335,11 @@ export class SocialService {
     let result: { decision: "CONFIRMED_PUBLISHED" | "CONFIRMED_NOT_PUBLISHED" | "UNRESOLVED"; remoteId: string | null; permalink: string | null; publishedAt: Date | null; code: string };
     try {
       const token = decryptMetaToken(account.accessTokenCiphertext);
-      result = target.platform === "INSTAGRAM"
-        ? await this.meta.reconcileInstagram({ instagramId: account.remoteAccountId, token, containerId: target.remoteContainerId, mediaId: target.remoteMediaId })
-        : await this.meta.reconcileFacebook({ pageId: account.remoteAccountId, token, mediaId: target.remoteMediaId });
+      result = target.platform === "THREADS"
+        ? await this.threads.reconcile({ mediaId: target.remoteMediaId, token })
+        : target.platform === "INSTAGRAM"
+          ? await this.meta.reconcileInstagram({ instagramId: account.remoteAccountId, token, containerId: target.remoteContainerId, mediaId: target.remoteMediaId })
+          : await this.meta.reconcileFacebook({ pageId: account.remoteAccountId, token, mediaId: target.remoteMediaId });
     } catch (error) {
       result = { decision: "UNRESOLVED", remoteId: target.remoteMediaId || target.remoteContainerId, permalink: null, publishedAt: null, code: error instanceof MetaRequestError ? error.code : "META_VERIFY_FAILED" };
     }
@@ -317,7 +356,7 @@ export class SocialService {
     const evidenceReference = typeof row.evidenceReference === "string" ? row.evidenceReference.trim() : "";
     if (notes.length < 5 || notes.length > 1200 || /<\/?[a-z][^>]*>/i.test(notes)) throw new BadRequestException("Ghi chú đối soát cần từ 5 đến 1.200 ký tự.");
     if (evidenceReference.length > 2000 || /<\/?[a-z][^>]*>/i.test(evidenceReference)) throw new BadRequestException("Thông tin tham chiếu bằng chứng tối đa 2.000 ký tự.");
-    if (decision === "CONFIRMED_PUBLISHED" && !evidenceReference) throw new BadRequestException("Ghi lại nơi đã kiểm tra bài Meta trước khi xác nhận đã đăng.");
+    if (decision === "CONFIRMED_PUBLISHED" && !evidenceReference) throw new BadRequestException("Ghi lại nơi đã kiểm tra bài trên mạng xã hội trước khi xác nhận đã đăng.");
     const publishedAt = row.publishedAt == null || row.publishedAt === "" ? null : new Date(String(row.publishedAt));
     if (publishedAt && !Number.isFinite(publishedAt.getTime())) throw new BadRequestException("Thời gian đăng báo cáo không hợp lệ.");
     const target = await this.claimUnknownTarget(actor, postId, targetId);

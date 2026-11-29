@@ -29,6 +29,7 @@ enum ProductMediaTag {
 enum SocialPlatform {
   FACEBOOK_PAGE
   INSTAGRAM
+  THREADS
   @@map("social_platform")
 }
 
@@ -1420,6 +1421,7 @@ model AdminNotificationRead {
 model SocialOAuthState {
   stateHash  String    @id @map("state_hash") @db.Char(64)
   adminId    String    @map("admin_id") @db.Uuid
+  provider   String    @default("META") @db.VarChar(20)
   expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
   consumedAt DateTime? @map("consumed_at") @db.Timestamptz(3)
   createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { buildAdminApiTarget } from "../../../../lib/social-proxy.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -91,7 +92,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
   const token = request.cookies.get(ADMIN_COOKIE)?.value;
   if (!token) return jsonError("Phiên quản trị đã hết hạn. Vui lòng đăng nhập lại.", 401);
 
-  const targetUrl = `${apiBaseUrl()}/${path.map((part) => encodeURIComponent(part)).join("/")}${request.nextUrl.search}`;
+  const targetUrl = buildAdminApiTarget(apiBaseUrl(), path, request.nextUrl.search);
   const headers = new Headers({
     Accept: request.headers.get("accept") || "application/json",
     Authorization: `Bearer ${token}`,
@@ -115,7 +116,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const responseHeaders = new Headers({ "Cache-Control": "no-store" });
-    for (const name of ["content-type", "content-disposition", "retry-after", "etag", "last-modified"]) {
+    for (const name of ["content-type", "content-disposition", "retry-after", "etag", "last-modified", "location"]) {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }
