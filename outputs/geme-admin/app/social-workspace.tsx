@@ -10,7 +10,7 @@ type DraftTarget = { accountId: string; platform: Platform; caption: string; lin
 type PostTarget = DraftTarget & { id?: string; status?: string; scheduledAt?: string | null; publishedAt?: string | null; previewUrl?: string | null; permalink?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null; lastErrorCode?: string | null; account?: { displayName?: string; active?: boolean } | null; attempts?: Array<{ id?: string; status: string; errorCode?: string | null; startedAt: string; finishedAt?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null }>; reconciliations?: Array<{ decision: string; source: string; resultCode?: string | null; notes?: string | null; evidenceReference?: string | null; publishedAtReported?: string | null; createdAt: string; admin?: { displayName: string; email: string } }> };
 type SocialPost = { id: string; title: string; status: string; revision: number; approvedRevision?: number | null; approvedAt?: string | null; updatedAt: string; lastErrorCode?: string | null; createdAt: string; sourceProductId?: string | null; sourceProductVariantId?: string | null; sourceProduct?: { id: string; sku: string; name: string; slug: string } | null; approvedCommerceSnapshot?: { productSku: string; variantSku: string | null; currency: string; listedUnitPrice: number; saleUnitPrice: number; promotionValue: number } | null; commerceCurrent?: { productSku: string; variantSku: string | null; currency: string; listedUnitPrice: number; saleUnitPrice: number; promotionValue: number } | null; commerceChanged?: boolean; targets: PostTarget[] };
 type PostPage = { items: SocialPost[]; nextCursor: string | null; hasMore: boolean };
-type Status = { configured: boolean; metaConfigured: boolean; threadsConfigured: boolean; encryptionConfigured: boolean; permissionsRequired: string[]; accounts: Account[]; metrics: Partial<Record<"drafts" | "scheduled" | "published" | "partial" | "failed" | "unknown", number>> };
+type Status = { configured: boolean; metaConfigured: boolean; instagramConfigured: boolean; facebookConfigured: boolean; threadsConfigured: boolean; encryptionConfigured: boolean; permissionsRequired: string[]; accounts: Account[]; metrics: Partial<Record<"drafts" | "scheduled" | "published" | "partial" | "failed" | "unknown", number>> };
 type Composer = { id?: string; title: string; sourceProductId: string; sourceProductVariantId: string; targets: DraftTarget[]; scheduleLocal: string; commerceReviewed: boolean };
 type ResourceState = "loading" | "ready" | "error";
 
@@ -52,7 +52,7 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
 
 function blankComposer(accounts: Account[]): Composer {
   const selected = accounts.filter((account) => account.selected);
-  const targets = selected.slice(0, 2).map((account) => ({ accountId: account.id, platform: account.platform, caption: "", linkUrl: "", linkSource: "NONE" as const, mediaAssetId: "" }));
+  const targets = selected.filter((account, index, rows) => rows.findIndex((item) => item.platform === account.platform) === index).slice(0, 3).map((account) => ({ accountId: account.id, platform: account.platform, caption: "", linkUrl: "", linkSource: "NONE" as const, mediaAssetId: "" }));
   if (!targets.length) targets.push({ accountId: "", platform: "INSTAGRAM", caption: "", linkUrl: "", linkSource: "NONE", mediaAssetId: "" });
   return { title: "", sourceProductId: "", sourceProductVariantId: "", targets, scheduleLocal: "", commerceReviewed: false };
 }
@@ -140,7 +140,7 @@ export default function SocialWorkspace() {
     const messageOf = (result: PromiseRejectedResult) => result.reason instanceof Error ? result.reason.message : "Không tải được dữ liệu. Vui lòng thử lại.";
     if (statusResult.status === "fulfilled") {
       setStatus(statusResult.value);
-      setSelecting(statusResult.value.accounts.filter((account) => account.selected && account.platform !== "FACEBOOK_PAGE").map((account) => account.id));
+      setSelecting(statusResult.value.accounts.filter((account) => account.selected).map((account) => account.id));
       setLoadState((current) => ({ ...current, status: "ready" }));
       setLoadErrors((current) => ({ ...current, status: "" }));
     } else {
@@ -162,12 +162,17 @@ export default function SocialWorkspace() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const metaOutcome = params.get("socialMeta");
+    const instagramOutcome = params.get("socialInstagram");
+    const facebookOutcome = params.get("socialFacebook");
     const threadsOutcome = params.get("socialThreads");
-    const outcome = metaOutcome || threadsOutcome;
+    const outcome = instagramOutcome || facebookOutcome || metaOutcome || threadsOutcome;
     if (outcome !== "success" && outcome !== "error") return;
-    setNotice(outcome === "success" ? (threadsOutcome ? "Đã kết nối Threads. Chọn tài khoản muốn sử dụng trong mục Tài khoản." : "Đã kết nối Instagram. Chọn tài khoản muốn sử dụng trong mục Tài khoản.") : (threadsOutcome ? "Threads chưa kết nối được. Kiểm tra Threads App, Redirect URI, tester role và log API." : "Instagram chưa kết nối được. Kiểm tra quyền Meta App, Redirect URI và tài khoản Instagram chuyên nghiệp."));
+    const provider = instagramOutcome ? "Instagram" : facebookOutcome || metaOutcome ? "Facebook" : "Threads";
+    setNotice(outcome === "success" ? `Đã kết nối ${provider}. Chọn tài khoản muốn sử dụng trong mục Tài khoản.` : `${provider} chưa kết nối được. Kiểm tra app, quyền, Redirect URI, tester role và log API.`);
     const url = new URL(window.location.href);
     url.searchParams.delete("socialMeta");
+    url.searchParams.delete("socialInstagram");
+    url.searchParams.delete("socialFacebook");
     url.searchParams.delete("socialThreads");
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
   }, []);
@@ -197,15 +202,21 @@ export default function SocialWorkspace() {
     return () => window.clearTimeout(timer);
   }, [productSearch, loadProducts]);
 
-  const managedAccounts = useMemo(() => status?.accounts.filter((account) => account.platform !== "FACEBOOK_PAGE") || [], [status]);
+  const managedAccounts = useMemo(() => status?.accounts || [], [status]);
   const selectedAccounts = useMemo(() => managedAccounts.filter((account) => account.selected), [managedAccounts]);
   const visiblePosts = posts;
 
   function toast(message: string) { setNotice(message); window.setTimeout(() => setNotice(""), 4200); }
   async function startConnect() {
     setBusy(true); setError("");
+    try { const result = await request<{ authorizationUrl: string }>("/instagram/authorize", "POST", {}); window.location.assign(result.authorizationUrl); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Không bắt đầu được Instagram OAuth."); setBusy(false); }
+  }
+
+  async function startFacebookConnect() {
+    setBusy(true); setError("");
     try { const result = await request<{ authorizationUrl: string }>("/meta/authorize", "POST", {}); window.location.assign(result.authorizationUrl); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : "Không bắt đầu được Meta OAuth."); setBusy(false); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Không bắt đầu được Facebook OAuth."); setBusy(false); }
   }
 
   async function startThreadsConnect() {
@@ -234,7 +245,7 @@ export default function SocialWorkspace() {
   }
 
   function addChannel(platform: Platform) {
-    setComposer((current) => current && current.targets.length < 2 ? { ...current, targets: [...current.targets, { accountId: "", platform, caption: "", linkUrl: "", linkSource: "NONE", mediaAssetId: "" }] } : current);
+    setComposer((current) => current && current.targets.length < 3 ? { ...current, targets: [...current.targets, { accountId: "", platform, caption: "", linkUrl: "", linkSource: "NONE", mediaAssetId: "" }] } : current);
   }
 
   function chooseProduct(productId: string) {
@@ -338,13 +349,14 @@ export default function SocialWorkspace() {
   }
   const loadErrorMessages = [loadErrors.status, loadErrors.posts].filter(Boolean);
   const hasStaleData = Boolean((status && loadErrors.status) || (posts.length && loadErrors.posts));
-  const statusMetaText = !status?.metaConfigured ? "Meta App chưa được cấu hình" : !status.encryptionConfigured ? "Thiếu khóa mã hóa token trên máy chủ" : "Sẵn sàng kết nối";
+  const instagramStatusText = !status?.instagramConfigured ? (!status?.encryptionConfigured ? "Thiếu khóa mã hóa token trên máy chủ" : "Instagram App chưa được cấu hình") : "Sẵn sàng kết nối trực tiếp bằng Instagram";
+  const facebookStatusText = !status?.facebookConfigured ? (!status?.encryptionConfigured ? "Thiếu khóa mã hóa token trên máy chủ" : "Facebook App chưa được cấu hình") : "Sẵn sàng kết nối Facebook Page";
   const reviewCount = status && status.metrics.failed !== undefined && status.metrics.unknown !== undefined && status.metrics.partial !== undefined ? status.metrics.failed + status.metrics.unknown + status.metrics.partial : undefined;
   const metricValue = (value?: number) => value === undefined ? "—" : value.toLocaleString("vi-VN");
 
   return <section className="social-workspace" aria-label="Mạng xã hội Cherylish">
     <div className="social-heading">
-      <div><span className="social-eyebrow">Cherylish · CONTENT & PUBLISHING</span><h1>Mạng xã hội</h1><p>Chuẩn bị, duyệt và theo dõi nội dung Instagram cùng Threads.</p></div>
+      <div><span className="social-eyebrow">Cherylish · CONTENT & PUBLISHING</span><h1>Mạng xã hội</h1><p>Chuẩn bị, duyệt và theo dõi nội dung Instagram, Facebook và Threads độc lập.</p></div>
       <div className="social-heading-actions"><button type="button" className="social-button social-button-light" onClick={() => void refresh()} disabled={refreshing || busy} aria-label="Làm mới dữ liệu mạng xã hội">{refreshing ? "Đang làm mới…" : "Làm mới"}</button><button type="button" className="social-button social-button-primary" onClick={openNew} disabled={busy}>+ Soạn nội dung</button></div>
     </div>
 
@@ -366,16 +378,24 @@ export default function SocialWorkspace() {
       <div className="social-overview-grid">
         <article className="social-panel social-connect-card">
           <span className="social-eyebrow">INSTAGRAM</span>
-          <h2>{status.configured ? "Kết nối Instagram" : "Hoàn tất cấu hình Instagram"}</h2>
+          <h2>{status.instagramConfigured ? "Kết nối Instagram" : "Hoàn tất cấu hình Instagram"}</h2>
           <p>Kết nối tài khoản Instagram chuyên nghiệp để soạn, duyệt và lên lịch bài đăng từ Cherylish.</p>
-          <div className={`social-meta-readiness ${status.configured ? "ready" : "needs-setup"}`}><span aria-hidden="true">{status.configured ? "●" : "!"}</span>{statusMetaText}</div>
-          <button type="button" className="social-button social-button-primary" onClick={() => void startConnect()} disabled={!status.configured || busy}>{status.configured ? "Kết nối Instagram" : "Instagram OAuth chưa sẵn sàng"}</button>
-          <p className="social-connect-note">Cần tài khoản Instagram chuyên nghiệp được liên kết với một Facebook Page. Cherylish không yêu cầu mật khẩu.</p>
+          <div className={`social-meta-readiness ${status.instagramConfigured ? "ready" : "needs-setup"}`}><span aria-hidden="true">{status.instagramConfigured ? "●" : "!"}</span>{instagramStatusText}</div>
+          <button type="button" className="social-button social-button-primary" onClick={() => void startConnect()} disabled={!status.instagramConfigured || busy}>{status.instagramConfigured ? "Kết nối Instagram" : "Instagram Login chưa sẵn sàng"}</button>
+          <p className="social-connect-note">Đăng nhập trực tiếp bằng tài khoản Instagram Business/Creator; không cần Facebook Page.</p>
+        </article>
+        <article className="social-panel social-connect-card">
+          <span className="social-eyebrow">FACEBOOK</span>
+          <h2>{status.facebookConfigured ? "Kết nối Facebook Page" : "Hoàn tất cấu hình Facebook"}</h2>
+          <p>Kết nối Facebook Page riêng. Việc này không bắt buộc để kết nối Instagram hoặc Threads.</p>
+          <div className={`social-meta-readiness ${status.facebookConfigured ? "ready" : "needs-setup"}`}><span aria-hidden="true">{status.facebookConfigured ? "●" : "!"}</span>{facebookStatusText}</div>
+          <button type="button" className="social-button social-button-primary" onClick={() => void startFacebookConnect()} disabled={!status.facebookConfigured || busy}>{status.facebookConfigured ? "Kết nối Facebook" : "Facebook OAuth chưa sẵn sàng"}</button>
+          <p className="social-connect-note">Cần cấp quyền Page bạn quản lý để đăng bài lên Facebook Page.</p>
         </article>
         <article className="social-panel social-connect-card">
           <span className="social-eyebrow">THREADS</span>
           <h2>{status.threadsConfigured ? "Kết nối Threads" : "Hoàn tất cấu hình Threads"}</h2>
-          <p>Kết nối Threads riêng biệt qua Threads API; quyền đăng không dùng chung với Meta Instagram OAuth.</p>
+          <p>Kết nối Threads riêng qua Threads API; không dùng chung đăng nhập Instagram hoặc Facebook.</p>
           <div className={`social-meta-readiness ${status.threadsConfigured ? "ready" : "needs-setup"}`}><span aria-hidden="true">{status.threadsConfigured ? "●" : "!"}</span>{status.threadsConfigured ? "Sẵn sàng kết nối" : "Thiếu Threads App ID/secret hoặc khóa mã hóa"}</div>
           <button type="button" className="social-button social-button-primary" onClick={() => void startThreadsConnect()} disabled={!status.threadsConfigured || busy}>{status.threadsConfigured ? "Kết nối Threads" : "Threads OAuth chưa sẵn sàng"}</button>
           <p className="social-connect-note">Ứng dụng Meta cần bật use case Threads API và quyền threads_basic, threads_content_publish.</p>
@@ -389,13 +409,13 @@ export default function SocialWorkspace() {
     </> : <ResourcePanel state={loadState.status} error={loadErrors.status} onRetry={refresh} title="Trạng thái kết nối"/>)}
 
     {tab === "accounts" && (status ? <div className="social-panel social-accounts-panel">
-      <div className="social-panel-title"><div><span className="social-eyebrow">CONNECTED DESTINATIONS</span><h2>Tài khoản mạng xã hội</h2><p>Chọn tài khoản Instagram và Threads xuất hiện trong composer. Facebook sẽ bổ sung sau.</p></div><div className="social-heading-actions"><button type="button" className="social-button social-button-light" onClick={() => void startConnect()} disabled={!status.configured || busy}>+ Instagram</button><button type="button" className="social-button social-button-primary" onClick={() => void startThreadsConnect()} disabled={!status.threadsConfigured || busy}>+ Threads</button></div></div>
-      {!managedAccounts.length ? <div className="social-empty">{status.configured || status.threadsConfigured ? "Chưa có tài khoản Instagram hoặc Threads kết nối." : `Chưa có tài khoản kết nối. ${statusMetaText}.`}</div> : <div className="social-account-grid">{managedAccounts.map((account) => <article className="social-account-card" key={account.id}>
+      <div className="social-panel-title"><div><span className="social-eyebrow">CONNECTED DESTINATIONS</span><h2>Tài khoản mạng xã hội</h2><p>Instagram, Facebook Page và Threads được kết nối, chọn và đăng độc lập.</p></div><div className="social-heading-actions"><button type="button" className="social-button social-button-light" onClick={() => void startConnect()} disabled={!status.instagramConfigured || busy}>+ Instagram</button><button type="button" className="social-button social-button-light" onClick={() => void startFacebookConnect()} disabled={!status.facebookConfigured || busy}>+ Facebook</button><button type="button" className="social-button social-button-primary" onClick={() => void startThreadsConnect()} disabled={!status.threadsConfigured || busy}>+ Threads</button></div></div>
+      {!managedAccounts.length ? <div className="social-empty">{status.instagramConfigured || status.facebookConfigured || status.threadsConfigured ? "Chưa có tài khoản mạng xã hội kết nối." : `Chưa có tài khoản kết nối. ${instagramStatusText}.`}</div> : <div className="social-account-grid">{managedAccounts.map((account) => <article className="social-account-card" key={account.id}>
         <label className="social-account-label" htmlFor={`social-account-${account.id}`}><input id={`social-account-${account.id}`} type="checkbox" checked={selecting.includes(account.id)} onChange={(event) => setSelecting((current) => event.target.checked ? [...current, account.id] : current.filter((id) => id !== account.id))}/><span className={`social-platform-mark ${platformClass(account.platform)}`}>{platformMark(account.platform)}</span><span className="social-account-copy"><strong>{account.displayName}</strong><small>{platformName(account.platform)}{account.username ? ` · @${account.username}` : ""}</small><small>{account.connectionName}</small></span></label>
         <div className="social-account-card-status"><span className={`social-account-state ${account.connectionStatus === "ACTIVE" && !account.missingScopes?.length ? "connected" : "needs-attention"}`}>{account.connectionStatus !== "ACTIVE" ? "Cần kết nối lại" : account.missingScopes?.length ? `Thiếu quyền · ${account.missingScopes.join(", ")}` : "Đang kết nối"}</span><span className="social-account-check">{selecting.includes(account.id) ? "Đã chọn" : "Chưa chọn"}</span><button type="button" className="social-text-button danger" onClick={() => void disconnect(account.connectionId)} disabled={busy}>Ngắt kết nối</button></div>
       </article>)}</div>}
       {managedAccounts.length > 0 && <div className="social-footer-actions"><small>{selecting.length} tài khoản sẽ xuất hiện ở composer.</small><button type="button" className="social-button social-button-primary" onClick={() => void saveSelection()} disabled={busy}>Lưu lựa chọn</button></div>}
-      <div className="social-permission-note"><strong>Quyền Meta cần dùng</strong><span>{status.permissionsRequired.join(" · ")}</span><small>Chỉ Page và Instagram chuyên nghiệp được Meta cấp quyền mới đăng được. Bạn có thể thu hồi quyền từ cài đặt Business Integrations hoặc ngắt kết nối tại đây.</small></div>
+      <div className="social-permission-note"><strong>Quyền theo nguồn</strong><span>Instagram: {status.permissionsRequired.filter((scope) => scope.startsWith("instagram_")).join(" · ")}<br/>Facebook: {status.permissionsRequired.filter((scope) => scope.startsWith("pages_")).join(" · ")}<br/>Threads: {status.permissionsRequired.filter((scope) => scope.startsWith("threads_")).join(" · ")}</span><small>Instagram Login không cần Facebook Page. Facebook Page và Threads dùng OAuth/token riêng. Bạn có thể thu hồi quyền trong cài đặt ứng dụng tương ứng hoặc ngắt kết nối tại đây.</small></div>
     </div> : <ResourcePanel state={loadState.status} error={loadErrors.status} onRetry={refresh} title="Tài khoản Meta"/>)}
 
     {tab === "content" && !composer && <section className="social-panel social-content-panel"><div className="social-toolbar"><div><span className="social-eyebrow">CONTENT LIBRARY</span><h2>Quản lý nội dung</h2></div><div className="social-toolbar-controls"><label className="social-search-field"><span className="sr-only">Tìm nội dung</span><input type="search" aria-label="Tìm nội dung" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm tiêu đề hoặc nội dung…"/></label><label className="social-filter-field"><span className="sr-only">Lọc trạng thái</span><select aria-label="Lọc trạng thái" value={postFilter} onChange={(event) => setPostFilter(event.target.value)}><option value="">Tất cả trạng thái</option>{Object.entries(statusName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div></div><PostList posts={visiblePosts} loading={contentLoading} error={contentError} onRetry={() => loadContent(false)} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText={search || postFilter ? "Không có nội dung khớp điều kiện lọc." : "Chưa có nội dung. Tạo bản nháp để chuẩn bị bài đăng đầu tiên."}/>{hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void loadContent(true)} disabled={contentLoading}>{contentLoading ? "Đang tải…" : "Tải thêm nội dung"}</button></div>}</section>}
@@ -408,13 +428,13 @@ export default function SocialWorkspace() {
           <label className="social-field"><span>Sản phẩm Cherylish</span><input value={productSearch} onChange={(event) => setProductSearch(event.target.value)} placeholder="Tìm theo tên hoặc SKU"/><select value={composer.sourceProductId} onChange={(event) => chooseProduct(event.target.value)}><option value="">Không gắn sản phẩm</option>{products.map((product) => <option key={product.id} value={product.id}>{product.name} · {product.sku}</option>)}</select></label>
           {productForComposer()?.hasVariants && <label className="social-field"><span>Biến thể được quảng bá</span><select value={composer.sourceProductVariantId} onChange={(event) => setComposer({ ...composer, sourceProductVariantId: event.target.value, commerceReviewed: false })}><option value="">Chọn biến thể cụ thể</option>{productForComposer()?.variants.map((variant) => <option key={variant.id} value={variant.id} disabled={variant.stock <= 0}>{variant.label || variant.sku || variant.id} · {variant.currentSalePrice.toLocaleString("vi-VN")} ₫ · tồn {variant.stock}</option>)}</select><small>Không tự lấy biến thể đầu tiên hoặc giá thấp nhất. Chỉ biến thể còn hàng mới có thể duyệt.</small></label>}
           {productForComposer() && <div className="social-commerce-review social-wide"><strong>Giá hiện tại để đối chiếu nội dung</strong><span>{productSalePrice() == null ? "Chọn biến thể trước khi duyệt" : `${productSalePrice()!.toLocaleString("vi-VN")} ₫ · VND`}</span><small>Giá được lưu cùng revision khi duyệt. Nếu giá hoặc khuyến mãi đổi trước lúc đăng, hệ thống sẽ chặn target và yêu cầu duyệt lại. Hãy kiểm tra caption có nêu giá hay không.</small><label><input type="checkbox" checked={composer.commerceReviewed} onChange={(event) => setComposer({ ...composer, commerceReviewed: event.target.checked })}/> Tôi đã rà soát giá bán/khuyến mãi và caption với đúng sản phẩm, biến thể.</label></div>}
-          <div className="social-wide social-channel-heading"><span>Nội dung theo kênh</span><div><button type="button" onClick={() => addChannel("INSTAGRAM")} disabled={busy || composer.targets.length >= 2 || composer.targets.some((target) => target.platform === "INSTAGRAM")}>+ Instagram</button><button type="button" onClick={() => addChannel("THREADS")} disabled={busy || composer.targets.length >= 2 || composer.targets.some((target) => target.platform === "THREADS")}>+ Threads</button></div></div>
+          <div className="social-wide social-channel-heading"><span>Nội dung theo kênh</span><div><button type="button" onClick={() => addChannel("INSTAGRAM")} disabled={busy || composer.targets.length >= 3 || composer.targets.some((target) => target.platform === "INSTAGRAM")}>+ Instagram</button><button type="button" onClick={() => addChannel("FACEBOOK_PAGE")} disabled={busy || composer.targets.length >= 3 || composer.targets.some((target) => target.platform === "FACEBOOK_PAGE")}>+ Facebook</button><button type="button" onClick={() => addChannel("THREADS")} disabled={busy || composer.targets.length >= 3 || composer.targets.some((target) => target.platform === "THREADS")}>+ Threads</button></div></div>
           {composer.targets.map((target, index) => <article className="social-channel-editor social-wide" key={`${target.platform}-${index}`}>
             <div className="social-channel-editor-heading"><span className={`social-platform-mark ${platformClass(target.platform)}`}>{platformMark(target.platform)}</span><strong>{platformName(target.platform)}</strong>{composer.targets.length > 1 && <button type="button" className="social-text-button" onClick={() => setComposer({ ...composer, targets: composer.targets.filter((_, itemIndex) => itemIndex !== index) })}>Gỡ kênh</button>}</div>
             <label className="social-field"><span>Tài khoản đích</span><select value={target.accountId} onChange={(event) => patchTarget(index, { accountId: event.target.value })}><option value="">Lưu bản nháp, chọn tài khoản sau</option>{managedAccounts.filter((account) => account.platform === target.platform).map((account) => <option key={account.id} value={account.id}>{account.displayName}{account.selected ? " · đã chọn" : " · chưa chọn trong quản lý tài khoản"}</option>)}</select></label>
-            <label className="social-field"><span>Nội dung</span><textarea value={target.caption} onChange={(event) => patchTarget(index, { caption: event.target.value })} rows={5} maxLength={target.platform === "THREADS" ? 500 : 2200} placeholder={target.platform === "INSTAGRAM" ? "Viết caption cho Instagram…" : "Viết nội dung cho Threads…"}/><small>{target.caption.length}/{target.platform === "THREADS" ? "500 ký tự (500 byte UTF-8 tối đa)" : "2200"} · Không tự động bổ sung thông tin chưa được Cherylish xác nhận.</small></label>
+            <label className="social-field"><span>Nội dung</span><textarea value={target.caption} onChange={(event) => patchTarget(index, { caption: event.target.value })} rows={5} maxLength={target.platform === "THREADS" ? 500 : 2200} placeholder={target.platform === "INSTAGRAM" ? "Viết caption cho Instagram…" : target.platform === "THREADS" ? "Viết nội dung cho Threads…" : "Viết nội dung cho Facebook…"}/><small>{target.caption.length}/{target.platform === "THREADS" ? "500 ký tự (500 byte UTF-8 tối đa)" : "2200"} · Không tự động bổ sung thông tin chưa được Cherylish xác nhận.</small></label>
             {target.platform !== "INSTAGRAM" && <label className="social-field"><span>Liên kết (không bắt buộc)</span><input value={target.linkUrl} onChange={(event) => patchTarget(index, { linkUrl: event.target.value, linkSource: event.target.value ? "MANUAL" : "NONE" })} placeholder={productForComposer()?.productUrl || "Liên kết HTTPS công khai"}/>{linkWarning(target) && <small className="social-inline-warning">Liên kết nhập tay hiện khác sản phẩm đang chọn. Hệ thống giữ nguyên; hãy xác nhận đúng liên kết trước khi duyệt.</small>}</label>}
-            <label className="social-field"><span>Ảnh sản phẩm đã duyệt {target.platform === "INSTAGRAM" ? "· bắt buộc" : "· không bắt buộc"}</span><select value={target.mediaAssetId} onChange={(event) => patchTarget(index, { mediaAssetId: event.target.value })}><option value="">Không đính kèm ảnh</option>{productForComposer()?.images.filter((image) => imageAllowed(target.platform, image)).map((image) => <option key={image.id} value={image.id}>{image.alt || image.filename}</option>)}</select><small>{target.platform === "INSTAGRAM" ? "Instagram cần JPEG công khai, tối đa 8 MB; chỉ ảnh đã duyệt/QC đạt." : "Ảnh phải được duyệt/QC đạt và có URL CDN công khai để Threads tải."}</small></label>
+            <label className="social-field"><span>Ảnh sản phẩm đã duyệt {target.platform === "INSTAGRAM" ? "· bắt buộc" : "· không bắt buộc"}</span><select value={target.mediaAssetId} onChange={(event) => patchTarget(index, { mediaAssetId: event.target.value })}><option value="">Không đính kèm ảnh</option>{productForComposer()?.images.filter((image) => imageAllowed(target.platform, image)).map((image) => <option key={image.id} value={image.id}>{image.alt || image.filename}</option>)}</select><small>{target.platform === "INSTAGRAM" ? "Instagram cần JPEG công khai, tối đa 8 MB; chỉ ảnh đã duyệt/QC đạt." : "Ảnh đã duyệt/QC đạt, lưu trên CDN công khai để kênh đích tải."}</small></label>
             {target.mediaAssetId && productForComposer()?.images.find((image) => image.id === target.mediaAssetId)?.url && <img className="social-image-preview" src={productForComposer()?.images.find((image) => image.id === target.mediaAssetId)?.url} alt="Ảnh sản phẩm đã chọn"/>}
           </article>)}
         </div>

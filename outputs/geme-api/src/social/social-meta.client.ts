@@ -1,8 +1,8 @@
 import { createHmac, createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
-const instagramScopes = ["pages_show_list", "instagram_basic", "instagram_content_publish"];
+export const facebookScopes = ["pages_show_list", "pages_read_engagement", "pages_manage_posts"];
 
-export type MetaPage = { id: string; name: string; accessToken: string; instagram?: { id: string; username?: string } | null };
+export type MetaPage = { id: string; name: string; accessToken: string };
 export type MetaPublishResult = { containerId?: string; mediaId: string; permalink?: string | null };
 export type MetaReconciliationResult = { decision: "CONFIRMED_PUBLISHED" | "CONFIRMED_NOT_PUBLISHED" | "UNRESOLVED"; remoteId: string | null; permalink: string | null; publishedAt: Date | null; code: string };
 
@@ -13,11 +13,11 @@ export class MetaRequestError extends Error {
 }
 
 export function socialMetaConfig() {
-  const appId = process.env.SOCIAL_META_APP_ID?.trim() || "";
-  const appSecret = process.env.SOCIAL_META_APP_SECRET || "";
-  const redirectUri = process.env.SOCIAL_META_REDIRECT_URI?.trim() || "";
-  const graphVersion = process.env.SOCIAL_META_GRAPH_API_VERSION?.trim() || "";
-  const returnUrl = process.env.SOCIAL_META_ADMIN_RETURN_URL?.trim() || "";
+  const appId = process.env.SOCIAL_FACEBOOK_APP_ID?.trim() || process.env.SOCIAL_META_APP_ID?.trim() || "";
+  const appSecret = process.env.SOCIAL_FACEBOOK_APP_SECRET || process.env.SOCIAL_META_APP_SECRET || "";
+  const redirectUri = process.env.SOCIAL_FACEBOOK_REDIRECT_URI?.trim() || process.env.SOCIAL_META_REDIRECT_URI?.trim() || "";
+  const graphVersion = process.env.SOCIAL_FACEBOOK_GRAPH_API_VERSION?.trim() || process.env.SOCIAL_META_GRAPH_API_VERSION?.trim() || "";
+  const returnUrl = process.env.SOCIAL_FACEBOOK_ADMIN_RETURN_URL?.trim() || process.env.SOCIAL_META_ADMIN_RETURN_URL?.trim() || "";
   const configured = Boolean(appId && appSecret && redirectUri && /^v\d+\.0$/.test(graphVersion) && returnUrl);
   if (!configured) return { configured: false as const, appId, appSecret, redirectUri, graphVersion, returnUrl };
   const callback = new URL(redirectUri);
@@ -25,9 +25,9 @@ export function socialMetaConfig() {
   if (process.env.NODE_ENV === "production" && (callback.protocol !== "https:" || adminReturn.protocol !== "https:")) {
     throw new Error("Meta OAuth and admin return URLs must use HTTPS in production.");
   }
-  const allowedOrigins = new Set((process.env.SOCIAL_META_ADMIN_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean));
-  if (process.env.NODE_ENV === "production" && !allowedOrigins.size) throw new Error("SOCIAL_META_ADMIN_ORIGINS is required in production.");
-  if (allowedOrigins.size && !allowedOrigins.has(adminReturn.origin)) throw new Error("SOCIAL_META_ADMIN_RETURN_URL origin is not in SOCIAL_META_ADMIN_ORIGINS.");
+  const allowedOrigins = new Set((process.env.SOCIAL_FACEBOOK_ADMIN_ORIGINS || process.env.SOCIAL_META_ADMIN_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean));
+  if (process.env.NODE_ENV === "production" && !allowedOrigins.size) throw new Error("SOCIAL_FACEBOOK_ADMIN_ORIGINS is required in production.");
+  if (allowedOrigins.size && !allowedOrigins.has(adminReturn.origin)) throw new Error("SOCIAL_FACEBOOK_ADMIN_RETURN_URL origin is not in SOCIAL_FACEBOOK_ADMIN_ORIGINS.");
   return { configured: true as const, appId, appSecret, redirectUri, graphVersion, returnUrl };
 }
 
@@ -68,7 +68,7 @@ export class SocialMetaClient {
     url.searchParams.set("redirect_uri", this.config.redirectUri);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("state", state);
-    url.searchParams.set("scope", instagramScopes.join(","));
+    url.searchParams.set("scope", facebookScopes.join(","));
     return url.toString();
   }
 
@@ -77,8 +77,8 @@ export class SocialMetaClient {
     const short = await this.oauthToken({ code, redirect_uri: this.config.redirectUri });
     const long = await this.oauthToken({ grant_type: "fb_exchange_token", fb_exchange_token: short.access_token });
     const profile = await this.graphGet<{ id: string; name?: string }>("me", long.access_token, { fields: "id,name" });
-    const pageResult = await this.graphGet<{ data: Array<{ id: string; name?: string; access_token?: string; instagram_business_account?: { id: string; username?: string } }> }>("me/accounts", long.access_token, {
-      fields: "id,name,access_token,instagram_business_account{id,username}", limit: "100",
+    const pageResult = await this.graphGet<{ data: Array<{ id: string; name?: string; access_token?: string }> }>("me/accounts", long.access_token, {
+      fields: "id,name,access_token", limit: "100",
     });
     const permissions = await this.graphGet<{ data: Array<{ permission: string; status: string }> }>("me/permissions", long.access_token);
     return {
@@ -86,8 +86,8 @@ export class SocialMetaClient {
       displayName: (profile.name || "Meta account").slice(0, 180),
       userToken: long.access_token,
       userTokenExpiresAt: long.expires_in ? new Date(Date.now() + Number(long.expires_in) * 1000) : null,
-      scopes: (permissions.data || []).filter((item) => item.status === "granted").map((item) => item.permission).filter((item) => instagramScopes.includes(item)),
-      pages: (pageResult.data || []).filter((page) => page.id && page.access_token).map((page) => ({ id: page.id, name: (page.name || "Facebook Page").slice(0, 180), accessToken: page.access_token!, instagram: page.instagram_business_account || null })) as MetaPage[],
+      scopes: (permissions.data || []).filter((item) => item.status === "granted").map((item) => item.permission).filter((item) => facebookScopes.includes(item)),
+      pages: (pageResult.data || []).filter((page) => page.id && page.access_token).map((page) => ({ id: page.id, name: (page.name || "Facebook Page").slice(0, 180), accessToken: page.access_token! })) as MetaPage[],
     };
   }
 

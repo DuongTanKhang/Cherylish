@@ -10,7 +10,7 @@ const READ_ONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 function mapAdminSegments(segments) {
   if (segments[0] === "auth") return ["admin", ...segments];
   const isSocialOAuthCallback = segments[0] === "social"
-    && (segments[1] === "meta" || segments[1] === "threads")
+    && (segments[1] === "meta" || segments[1] === "instagram" || segments[1] === "threads")
     && segments[2] === "callback";
   const isSocialAdminRoute = segments[0] === "social" && !isSocialOAuthCallback;
   if (isSocialAdminRoute) return ["admin", ...segments];

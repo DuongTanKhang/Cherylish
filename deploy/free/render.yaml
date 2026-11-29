@@ -41,19 +41,31 @@ services:
         sync: false
       - key: LOYVERSE_STORE_ID
         sync: false
-      - key: SOCIAL_META_APP_ID
+      - key: SOCIAL_INSTAGRAM_APP_ID
         sync: false
-      - key: SOCIAL_META_APP_SECRET
+      - key: SOCIAL_INSTAGRAM_APP_SECRET
         sync: false
-      - key: SOCIAL_META_REDIRECT_URI
+      - key: SOCIAL_INSTAGRAM_REDIRECT_URI
         sync: false
-      - key: SOCIAL_META_GRAPH_API_VERSION
+      - key: SOCIAL_INSTAGRAM_GRAPH_API_VERSION
         sync: false
-      - key: SOCIAL_META_ADMIN_RETURN_URL
+      - key: SOCIAL_INSTAGRAM_ADMIN_RETURN_URL
         sync: false
-      - key: SOCIAL_META_ADMIN_ORIGINS
+      - key: SOCIAL_INSTAGRAM_ADMIN_ORIGINS
         sync: false
       - key: SOCIAL_META_ENCRYPTION_KEY
+        sync: false
+      - key: SOCIAL_FACEBOOK_APP_ID
+        sync: false
+      - key: SOCIAL_FACEBOOK_APP_SECRET
+        sync: false
+      - key: SOCIAL_FACEBOOK_REDIRECT_URI
+        sync: false
+      - key: SOCIAL_FACEBOOK_GRAPH_API_VERSION
+        sync: false
+      - key: SOCIAL_FACEBOOK_ADMIN_RETURN_URL
+        sync: false
+      - key: SOCIAL_FACEBOOK_ADMIN_ORIGINS
         sync: false
       - key: SOCIAL_THREADS_APP_ID
         sync: false

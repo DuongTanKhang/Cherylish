@@ -17,6 +17,7 @@ export class SocialController {
   @Get("status") status() { return this.social.status(); }
   @Get("accounts") accounts() { return this.social.accounts(); }
   @Post("meta/authorize") @RequireAdminPermissions("social.connect") authorize(@Req() request: AdminRequest) { return this.social.startOAuth(request.adminIdentity); }
+  @Post("instagram/authorize") @RequireAdminPermissions("social.connect") authorizeInstagram(@Req() request: AdminRequest) { return this.social.startInstagramOAuth(request.adminIdentity); }
   @Post("threads/authorize") @RequireAdminPermissions("social.connect") authorizeThreads(@Req() request: AdminRequest) { return this.social.startThreadsOAuth(request.adminIdentity); }
   @Patch("accounts/selection") @RequireAdminPermissions("social.connect") selectAccounts(@Req() request: AdminRequest, @Body() body: Record<string, unknown>) { return this.social.selectAccounts(request.adminIdentity, body?.accountIds); }
   @Post("connections/:id/disconnect") @RequireAdminPermissions("social.connect") disconnect(@Req() request: AdminRequest, @Param("id", new ParseUUIDPipe()) id: string) { return this.social.disconnect(request.adminIdentity, id); }
@@ -34,6 +35,28 @@ export class SocialController {
   @Post("posts/:postId/targets/:targetId/retry-after-reconciliation") @RequireAdminPermissions("social.publish") retryUnknown(@Req() request: AdminRequest, @Param("postId", new ParseUUIDPipe()) postId: string, @Param("targetId", new ParseUUIDPipe()) targetId: string, @Body() body: unknown) { return this.social.retryUnknownTarget(request.adminIdentity, postId, targetId, body); }
   @Post("posts/:id/cancel") @RequireAdminPermissions("social.publish") cancel(@Req() request: AdminRequest, @Param("id", new ParseUUIDPipe()) id: string) { return this.social.cancel(request.adminIdentity, id); }
   @Post("posts/:id/reschedule") @RequireAdminPermissions("social.publish") reschedule(@Req() request: AdminRequest, @Param("id", new ParseUUIDPipe()) id: string) { return this.social.reschedule(request.adminIdentity, id); }
+}
+
+@Controller("social/instagram")
+export class InstagramOAuthCallbackController {
+  private readonly logger = new Logger(InstagramOAuthCallbackController.name);
+
+  constructor(private readonly social: SocialService) {}
+
+  @Get("callback")
+  async callback(@Query("state") state: string, @Query("code") code: string, @Query("error") oauthError: string, @Query("error_reason") errorReason: string, @Res() response: RedirectResponse) {
+    let result: "success" | "error" = "error";
+    if (!oauthError && !errorReason && state && code) {
+      try { await this.social.completeInstagramOAuth(state, code.replace(/#_$/, "")); result = "success"; }
+      catch (error) {
+        const code = error instanceof MetaRequestError ? error.code : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
+        this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.callback_failed", code }));
+      }
+    } else if (oauthError || errorReason) {
+      this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.denied", code: "INSTAGRAM_OAUTH_DENIED" }));
+    }
+    return response.redirect(302, await this.social.instagramOAuthReturnUrl(result));
+  }
 }
 
 // Meta redirects here without the Admin cookie: the callback is authenticated

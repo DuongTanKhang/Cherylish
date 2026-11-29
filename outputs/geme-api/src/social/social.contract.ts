@@ -54,7 +54,7 @@ export function safeGEMEUrl(value: unknown) {
 }
 
 export function normalizeSocialTargets(value: unknown): SocialTargetInput[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 2) throw new BadRequestException("Chọn một hoặc hai tài khoản đích đã kết nối.");
+  if (!Array.isArray(value) || value.length < 1 || value.length > 3) throw new BadRequestException("Chọn từ một đến ba tài khoản đích đã kết nối.");
   const targets = value.map((item): SocialTargetInput => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new BadRequestException("Thông tin kênh đăng không hợp lệ.");
     const row = item as Record<string, unknown>;
@@ -76,6 +76,7 @@ export function normalizeSocialTargets(value: unknown): SocialTargetInput[] {
   });
   const accountIds = targets.flatMap((target) => target.accountId ? [target.accountId] : []);
   if (new Set(accountIds).size !== accountIds.length) throw new BadRequestException("Không chọn lặp cùng một tài khoản.");
+  if (new Set(targets.map((target) => target.platform)).size !== targets.length) throw new BadRequestException("Mỗi bài chỉ chọn tối đa một tài khoản cho từng nguồn Instagram, Facebook hoặc Threads.");
   return targets;
 }
 

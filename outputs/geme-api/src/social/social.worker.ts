@@ -8,6 +8,7 @@ import { redisConnectionOptions } from "../queue/redis-connection.js";
 import { approvedSnapshotHash, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, MetaRequestError, SocialMetaClient, type MetaPublishResult } from "./social-meta.client.js";
 import { SocialThreadsClient } from "./social-threads.client.js";
+import { SocialInstagramClient } from "./social-instagram.client.js";
 import { SOCIAL_PUBLISH_QUEUE, type SocialPublishPayload } from "./social.queue.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
@@ -18,6 +19,7 @@ const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: data
 const media = new MediaStorageService();
 const meta = new SocialMetaClient();
 const threads = new SocialThreadsClient();
+const instagram = new SocialInstagramClient();
 const queue = new Queue<SocialPublishPayload>(SOCIAL_PUBLISH_QUEUE, { connection: redisConnectionOptions(true), defaultJobOptions: { attempts: 1, removeOnComplete: { age: 86_400, count: 3000 }, removeOnFail: { age: 604_800, count: 5000 } } });
 
 function aggregate(statuses: string[]) {
@@ -62,7 +64,7 @@ async function publish(job: Job<SocialPublishPayload>) {
     if (!target.approvedPayloadHash || target.approvedPayloadHash !== currentHash || !target.post.approvedSnapshotHash || target.post.approvedSnapshotHash !== snapshotHash) return rejectTarget("APPROVAL_SNAPSHOT_STALE");
     if (!account.active || !account.selected || account.connection.status !== "ACTIVE" || account.accessTokenCiphertext === "DISCONNECTED") return rejectTarget("META_CONNECTION_INACTIVE");
     const requiredScopes = target.platform === "THREADS" ? ["threads_basic", "threads_content_publish"] : target.platform === "INSTAGRAM"
-      ? ["pages_show_list", "instagram_basic", "instagram_content_publish"]
+      ? ["instagram_business_basic", "instagram_business_content_publish"]
       : ["pages_show_list", "pages_read_engagement", "pages_manage_posts"];
     if (requiredScopes.some((scope) => !account.connection.scopes.includes(scope))) {
       return rejectTarget("META_PERMISSION_MISSING");
@@ -109,6 +111,14 @@ async function publish(job: Job<SocialPublishPayload>) {
         prisma.socialAccount.update({ where: { id: claim.account.id }, data: { accessTokenCiphertext: encryptMetaToken(token) } }),
       ]);
     }
+    if (claim.platform === "INSTAGRAM" && tokenExpiresAt && tokenExpiresAt.getTime() > Date.now() && tokenExpiresAt.getTime() < Date.now() + 7 * 24 * 60 * 60_000) {
+      const refreshed = await instagram.refreshToken(token);
+      token = refreshed.token;
+      await prisma.$transaction([
+        prisma.socialConnection.update({ where: { id: claim.account.connectionId }, data: { userTokenCiphertext: encryptMetaToken(token), userTokenExpiresAt: refreshed.expiresAt } }),
+        prisma.socialAccount.update({ where: { id: claim.account.id }, data: { accessTokenCiphertext: encryptMetaToken(token) } }),
+      ]);
+    }
     const imageUrl = claim.mediaAsset ? media.publicUrl(claim.mediaAsset.objectKey || "") : null;
     if (claim.mediaAsset && !imageUrl) throw new MetaRequestError("SOCIAL_MEDIA_CDN_NOT_CONFIGURED", false);
     externalResult = claim.platform === "THREADS"
@@ -120,7 +130,7 @@ async function publish(job: Job<SocialPublishPayload>) {
         });
       } })
       : claim.platform === "INSTAGRAM"
-      ? await meta.publishInstagram({ instagramId: claim.account.remoteAccountId, token, caption: claim.caption, imageUrl: imageUrl!, onContainerCreated: async (containerId) => {
+      ? await instagram.publish({ instagramId: claim.account.remoteAccountId, token, caption: claim.caption, imageUrl: imageUrl!, onContainerCreated: async (containerId) => {
         await prisma.$transaction(async (tx) => {
           const targetSaved = await tx.socialPostTarget.updateMany({ where: { id: targetId, status: "PUBLISHING", approvedRevision: revision }, data: { remoteContainerId: containerId } });
           const attemptSaved = await tx.socialPublishAttempt.updateMany({ where: { targetId, revision, attemptNumber: claim.attemptNumber, status: "RUNNING" }, data: { remoteContainerId: containerId } });
