@@ -38,6 +38,13 @@ function isPublicSocialEndpoint(path: string[]) {
       || (path[1] === "instagram" && path[2] === "webhook" && path.length === 3));
 }
 
+function isSocialOAuthCallback(path: string[]) {
+  return path[0] === "social"
+    && ["meta", "instagram", "threads"].includes(path[1])
+    && path[2] === "callback"
+    && path.length === 3;
+}
+
 async function login(request: NextRequest) {
   if (!hasSameOrigin(request)) return jsonError("Yêu cầu không hợp lệ.", 403);
   let body: { email?: unknown; password?: unknown };
@@ -121,6 +128,11 @@ async function proxy(request: NextRequest, context: RouteContext) {
       headers,
       body: hasBody ? await request.arrayBuffer() : undefined,
       cache: "no-store",
+      // The OAuth callback's API response redirects the browser back to Admin.
+      // Following it here makes the server fetch the Admin page and return its
+      // login HTML as the callback response instead of letting the browser
+      // complete the redirect with its Admin session cookie.
+      redirect: isSocialOAuthCallback(path) ? "manual" : "follow",
       signal: AbortSignal.timeout(timeoutMs),
     });
     const responseHeaders = new Headers({ "Cache-Control": "no-store" });
