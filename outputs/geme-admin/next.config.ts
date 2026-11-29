@@ -20,6 +20,9 @@ const nextConfig: NextConfig = {
   async rewrites() {
     const apiBase = (process.env.GEME_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:4000/api/v1").replace(/\/$/, "");
     return { beforeFiles: [
+      // Google redirects to the public admin origin. Forward only this unauthenticated
+      // OAuth callback to the internal API; normal admin APIs keep using the cookie proxy.
+      { source: "/api/v1/integrations/gmail/callback", destination: `${apiBase}/integrations/gmail/callback` },
       { source: "/media/:id", destination: `${apiBase}/media/:id` },
     ] };
   },
