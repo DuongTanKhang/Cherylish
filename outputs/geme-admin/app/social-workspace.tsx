@@ -4,12 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCollectionState, mergeSocialPage, socialPostStatusSummary, socialProductLinkWarning, socialUpdatedAtLabel, updateSocialProductLink } from "../lib/social-ui-state.mjs";
 
 type Platform = "FACEBOOK_PAGE" | "INSTAGRAM" | "THREADS";
-type Account = { id: string; platform: Platform; remoteAccountId: string; displayName: string; username?: string | null; selected: boolean; connectionId: string; connectionName: string; connectionStatus: string; scopes?: string[]; missingScopes?: string[] };
+type Account = { id: string; platform: Platform; remoteAccountId: string; displayName: string; username?: string | null; selected: boolean; connectionId: string; connectionName: string; connectionStatus: string; scopes?: string[]; missingScopes?: string[]; canDeleteMedia?: boolean; canManageComments?: boolean };
 type Product = { id: string; sku: string; name: string; slug: string; productUrl: string; price: number; currentSalePrice: number; hasVariants: boolean; variants: Array<{ id: string; sku: string | null; label: string; price: number; currentSalePrice: number; stock: number }>; category: string | null; gemstone: string | null; material: string | null; images: Array<{ id: string; filename: string; alt?: string | null; mimeType: string; size: number; url: string }> };
 type DraftTarget = { accountId: string; platform: Platform; caption: string; linkUrl: string; linkSource: "NONE" | "PRODUCT" | "MANUAL"; mediaAssetId: string };
 type PostTarget = DraftTarget & { id?: string; status?: string; scheduledAt?: string | null; publishedAt?: string | null; previewUrl?: string | null; importedMediaAssets?: Array<{ id: string; instagramMediaId?: string | null; sortOrder: number; previewUrl?: string | null }>; permalink?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null; lastErrorCode?: string | null; account?: { displayName?: string; active?: boolean } | null; attempts?: Array<{ id?: string; status: string; errorCode?: string | null; startedAt: string; finishedAt?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null }>; reconciliations?: Array<{ decision: string; source: string; resultCode?: string | null; notes?: string | null; evidenceReference?: string | null; publishedAtReported?: string | null; createdAt: string; admin?: { displayName: string; email: string } }> };
 type SocialPost = { id: string; title: string; status: string; revision: number; approvedRevision?: number | null; approvedAt?: string | null; updatedAt: string; lastErrorCode?: string | null; createdAt: string; sourceProductId?: string | null; sourceProductVariantId?: string | null; sourceProduct?: { id: string; sku: string; name: string; slug: string } | null; approvedCommerceSnapshot?: { productSku: string; variantSku: string | null; currency: string; listedUnitPrice: number; saleUnitPrice: number; promotionValue: number } | null; commerceCurrent?: { productSku: string; variantSku: string | null; currency: string; listedUnitPrice: number; saleUnitPrice: number; promotionValue: number } | null; commerceChanged?: boolean; targets: PostTarget[] };
 type PostPage = { items: SocialPost[]; nextCursor: string | null; hasMore: boolean };
+type InstagramMedia = { id: string; caption?: string; media_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; is_comment_enabled?: boolean; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
+type InstagramMediaPage = { account: string; items: InstagramMedia[]; nextCursor: string | null; hasMore: boolean; canDelete: boolean; canManageComments: boolean };
 type Status = { configured: boolean; metaConfigured: boolean; instagramConfigured: boolean; facebookConfigured: boolean; threadsConfigured: boolean; encryptionConfigured: boolean; permissionsRequired: string[]; accounts: Account[]; metrics: Partial<Record<"drafts" | "scheduled" | "published" | "partial" | "failed" | "unknown", number>> };
 type Composer = { id?: string; title: string; sourceProductId: string; sourceProductVariantId: string; targets: DraftTarget[]; scheduleLocal: string; commerceReviewed: boolean };
 type ResourceState = "loading" | "ready" | "error";
@@ -92,6 +94,8 @@ export default function SocialWorkspace() {
   const [notice, setNotice] = useState("");
   const [selecting, setSelecting] = useState<string[]>([]);
   const [syncingInstagram, setSyncingInstagram] = useState(false);
+  const [instagramMedia, setInstagramMedia] = useState<InstagramMedia[]>([]);
+  const [instagramMediaError, setInstagramMediaError] = useState("");
   const [instagramSyncCursor, setInstagramSyncCursor] = useState<string | null>(null);
   const [instagramSyncHasMore, setInstagramSyncHasMore] = useState(false);
   const instagramSyncRef = useRef<() => Promise<void>>(async () => {});
@@ -124,16 +128,42 @@ export default function SocialWorkspace() {
     setSyncingInstagram(true);
     setError("");
     try {
-      const result = await request<{ account: string; fetched: number; imported: number; updated: number; unchanged: number; failed: number; imageFailures: number; nextCursor: string | null; hasMore: boolean }>("/instagram/sync", "POST", { cursor });
+      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const result = await request<InstagramMediaPage>(`/instagram/media${query}`);
+      setInstagramMedia((current) => cursor ? [...current.filter((item) => !result.items.some((next) => next.id === item.id)), ...result.items] : result.items);
       setInstagramSyncCursor(result.nextCursor);
       setInstagramSyncHasMore(result.hasMore);
-      await loadContent(false);
-      if (!silent) setNotice(`Instagram ${result.account}: nhập ${result.imported} bài mới, cập nhật ${result.updated}, đã có ${result.unchanged}.${result.imageFailures ? ` Không lưu được ${result.imageFailures} ảnh.` : ""}${result.failed ? ` Lỗi lưu ${result.failed} bài; xem log máy chủ.` : ""}`);
+      setInstagramMediaError("");
+      if (!silent) setNotice(`Đã tải ${result.items.length} bài từ ${result.account} trực tiếp qua Instagram; không sao chép bài hoặc ảnh vào DB.`);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Không đồng bộ được bài đăng Instagram.");
+      const message = caught instanceof Error ? caught.message : "Không tải được bài đăng Instagram.";
+      setInstagramMediaError(message);
+      if (!silent) setError(message);
     } finally { setSyncingInstagram(false); }
-  }, [loadContent, status]);
+  }, [status]);
   instagramSyncRef.current = () => syncInstagram(null, true);
+
+  async function deleteInstagramMedia(mediaId: string) {
+    if (!window.confirm("Xóa bài này khỏi Instagram? Thao tác này sẽ xóa bài trên Instagram và không thể hoàn tác.")) return;
+    setBusy(true); setError("");
+    try {
+      await request(`/instagram/media/${encodeURIComponent(mediaId)}`, "DELETE");
+      setInstagramMedia((current) => current.filter((media) => media.id !== mediaId));
+      toast("Đã xóa bài đăng trên Instagram.");
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không xóa được bài Instagram."); }
+    finally { setBusy(false); }
+  }
+
+  async function updateInstagramComments(mediaId: string, enabled: boolean) {
+    if (!enabled && !window.confirm("Tắt bình luận trên bài này ở Instagram? Người xem sẽ không thể tiếp tục bình luận.")) return;
+    setBusy(true); setError("");
+    try {
+      await request(`/instagram/media/${encodeURIComponent(mediaId)}/comments`, "PATCH", { enabled });
+      setInstagramMedia((current) => current.map((media) => media.id === mediaId ? { ...media, is_comment_enabled: enabled } : media));
+      toast(enabled ? "Đã bật bình luận trên Instagram." : "Đã tắt bình luận trên Instagram.");
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không cập nhật được bình luận Instagram."); }
+    finally { setBusy(false); }
+  }
 
   const loadCalendar = useCallback(async () => {
     const sequence = ++calendarSequence.current;
@@ -450,7 +480,7 @@ export default function SocialWorkspace() {
       <div className="social-permission-note"><strong>Quyền theo nguồn</strong><span>Instagram: {status.permissionsRequired.filter((scope) => scope.startsWith("instagram_")).join(" · ")}<br/>Facebook: {status.permissionsRequired.filter((scope) => scope.startsWith("pages_")).join(" · ")}<br/>Threads: {status.permissionsRequired.filter((scope) => scope.startsWith("threads_")).join(" · ")}</span><small>Instagram Unified Login không cần Facebook Page, nhưng tài khoản cần được thêm vào Business Portfolio đã cấu hình quyền. Facebook Page và Threads dùng OAuth/token riêng.</small></div>
     </div> : <ResourcePanel state={loadState.status} error={loadErrors.status} onRetry={refresh} title="Tài khoản Meta"/>)}
 
-    {tab === "content" && !composer && <section className="social-panel social-content-panel"><div className="social-toolbar"><div><span className="social-eyebrow">CONTENT LIBRARY</span><h2>Quản lý nội dung</h2></div><div className="social-toolbar-controls"><button type="button" className="social-button social-button-light" onClick={() => void syncInstagram(null)} disabled={syncingInstagram || !status?.accounts.some((account) => account.platform === "INSTAGRAM" && account.selected)}>{syncingInstagram ? "Đang đồng bộ…" : "Đồng bộ Instagram"}</button>{instagramSyncHasMore && <button type="button" className="social-button social-button-light" onClick={() => void syncInstagram(instagramSyncCursor)} disabled={syncingInstagram}>{syncingInstagram ? "Đang đồng bộ…" : "Tải bài cũ hơn"}</button>}<label className="social-search-field"><span className="sr-only">Tìm nội dung</span><input type="search" aria-label="Tìm nội dung" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm tiêu đề hoặc nội dung…"/></label><label className="social-filter-field"><span className="sr-only">Lọc trạng thái</span><select aria-label="Lọc trạng thái" value={postFilter} onChange={(event) => setPostFilter(event.target.value)}><option value="">Tất cả trạng thái</option>{Object.entries(statusName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div></div><p className="social-sync-hint">Bài mới trên Instagram được cập nhật mỗi 5 phút khi thư viện đang mở. Bấm “Tải bài cũ hơn” để nhập tiếp lịch sử.</p><PostList posts={visiblePosts} loading={contentLoading} error={contentError} onRetry={() => loadContent(false)} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText={search || postFilter ? "Không có nội dung khớp điều kiện lọc." : "Chưa có nội dung. Tạo bản nháp để chuẩn bị bài đăng đầu tiên."}/>{hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void loadContent(true)} disabled={contentLoading}>{contentLoading ? "Đang tải…" : "Tải thêm nội dung"}</button></div>}</section>}
+    {tab === "content" && !composer && <section className="social-panel social-content-panel"><div className="social-toolbar"><div><span className="social-eyebrow">CONTENT LIBRARY</span><h2>Quản lý nội dung</h2></div><div className="social-toolbar-controls"><button type="button" className="social-button social-button-light" onClick={() => void syncInstagram(null)} disabled={syncingInstagram || !status?.accounts.some((account) => account.platform === "INSTAGRAM" && account.selected)}>{syncingInstagram ? "Đang tải…" : "Làm mới Instagram"}</button>{instagramSyncHasMore && <button type="button" className="social-button social-button-light" onClick={() => void syncInstagram(instagramSyncCursor)} disabled={syncingInstagram}>{syncingInstagram ? "Đang tải…" : "Tải bài cũ hơn"}</button>}<label className="social-search-field"><span className="sr-only">Tìm nội dung</span><input type="search" aria-label="Tìm nội dung" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm tiêu đề hoặc nội dung…"/></label><label className="social-filter-field"><span className="sr-only">Lọc trạng thái</span><select aria-label="Lọc trạng thái" value={postFilter} onChange={(event) => setPostFilter(event.target.value)}><option value="">Tất cả trạng thái</option>{Object.entries(statusName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div></div><p className="social-sync-hint">Bài và ảnh Instagram được đọc trực tiếp qua kết nối, không sao chép vào DB. Có thể đăng bài mới từ Admin; Meta không hỗ trợ sửa caption/ảnh của bài đã đăng. Có thể đổi trạng thái bình luận và xóa bài nếu kết nối được cấp quyền tương ứng.</p><InstagramMediaLibrary items={instagramMedia} loading={syncingInstagram} error={instagramMediaError} hasMore={instagramSyncHasMore} canDelete={Boolean(status?.accounts.some((account) => account.platform === "INSTAGRAM" && account.selected && account.canDeleteMedia))} canManageComments={Boolean(status?.accounts.some((account) => account.platform === "INSTAGRAM" && account.selected && account.canManageComments))} connected={Boolean(status?.accounts.some((account) => account.platform === "INSTAGRAM" && account.selected))} onRefresh={() => syncInstagram(null)} onLoadMore={() => syncInstagram(instagramSyncCursor)} onDelete={deleteInstagramMedia} onUpdateComments={updateInstagramComments} busy={busy}/><h3 className="social-local-library-heading">Bản nháp và nội dung đã đăng từ Admin</h3><PostList posts={visiblePosts} loading={contentLoading} error={contentError} onRetry={() => loadContent(false)} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText={search || postFilter ? "Không có nội dung khớp điều kiện lọc." : "Chưa có bản nháp hoặc nội dung do Admin tạo."}/>{hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void loadContent(true)} disabled={contentLoading}>{contentLoading ? "Đang tải…" : "Tải thêm nội dung"}</button></div>}</section>}
 
     {tab === "calendar" && <section className="social-panel social-calendar"><div className="social-toolbar"><div><span className="social-eyebrow">SCHEDULE · ASIA/HO_CHI_MINH</span><h2>Lịch đăng và kết quả</h2><p>Thời gian hiển thị theo giờ Việt Nam (GMT+7). Bài lên lịch dùng giờ đích; bài đã đăng dùng thời điểm Meta xác nhận.</p></div><div className="social-calendar-controls"><label className="social-filter-field"><span>Tháng</span><input type="month" value={calendarMonth} onChange={(event) => setCalendarMonth(event.target.value)}/></label><label className="social-filter-field"><span>Trạng thái</span><select value={calendarFilter} onChange={(event) => setCalendarFilter(event.target.value)}><option value="">Tất cả</option>{Object.entries(statusName).filter(([value]) => ["SCHEDULED", "PUBLISHING", "PUBLISHED", "PARTIAL", "FAILED", "UNKNOWN"].includes(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button type="button" className="social-button social-button-light" onClick={() => setTab("content")}>Mở thư viện nội dung</button></div></div><PostList posts={calendarPosts} loading={calendarLoading} error={calendarError} onRetry={loadCalendar} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText="Không có lịch đăng hoặc kết quả trong tháng này."/></section>}
     {tab === "content" && composer && <section className="social-composer-layout">
@@ -508,6 +538,25 @@ function ResourcePanel({ state, error, onRetry, title }: { state: ResourceState;
     <div><strong>{view === "loading" ? `Đang tải ${title.toLocaleLowerCase("vi")}…` : view === "error" ? `Không tải được ${title.toLocaleLowerCase("vi")}` : title}</strong><p>{view === "loading" ? "Dữ liệu đang được lấy từ hệ thống Cherylish." : error || "Chưa có dữ liệu cho mục này."}</p></div>
     {view === "error" && <button type="button" className="social-button social-button-light" onClick={() => void onRetry()}>Thử lại</button>}
   </div>;
+}
+
+function InstagramMediaLibrary({ items, loading, error, hasMore, canDelete, canManageComments, connected, onRefresh, onLoadMore, onDelete, onUpdateComments, busy }: { items: InstagramMedia[]; loading: boolean; error: string; hasMore: boolean; canDelete: boolean; canManageComments: boolean; connected: boolean; onRefresh: () => Promise<void>; onLoadMore: () => Promise<void>; onDelete: (mediaId: string) => Promise<void>; onUpdateComments: (mediaId: string, enabled: boolean) => Promise<void>; busy: boolean }) {
+  if (!connected) return <div className="social-ig-library-empty">Chọn tài khoản Instagram đã kết nối trong mục Tài khoản để đọc bài đăng trực tiếp.</div>;
+  return <section className="social-instagram-library" aria-labelledby="instagram-live-heading">
+    <div className="social-instagram-library-heading"><div><span className="social-eyebrow">LIVE FROM INSTAGRAM</span><h3 id="instagram-live-heading">Bài đăng trên Instagram</h3><p>Ảnh được tải từ liên kết Meta và không được lưu thành bản sao trong Cherylish.</p></div><button type="button" className="social-button social-button-light" onClick={() => void onRefresh()} disabled={loading}>{loading ? "Đang tải…" : "Làm mới"}</button></div>
+    {error && <div className="social-resource-panel state-error" role="alert"><span className="social-resource-symbol" aria-hidden="true">!</span><div><strong>Không tải được nội dung Instagram</strong><p>{error}</p></div><button type="button" className="social-button social-button-light" onClick={() => void onRefresh()}>Thử lại</button></div>}
+    {!error && loading && !items.length && <div className="social-resource-panel state-loading" role="status"><span className="social-resource-symbol" aria-hidden="true">…</span><div><strong>Đang đọc bài đăng từ Instagram…</strong><p>Ảnh và caption đang được lấy qua kết nối hiện tại.</p></div></div>}
+    {!error && !loading && !items.length && <div className="social-ig-library-empty">Tài khoản Instagram chưa có bài đăng nào trong kết quả API.</div>}
+    {items.length > 0 && <div className="social-ig-grid">{items.map((media) => {
+      const children = media.media_type === "CAROUSEL_ALBUM" ? media.children?.data || [] : [media];
+      const images = children.map((child) => child.media_type === "VIDEO" ? child.thumbnail_url : child.media_url || child.thumbnail_url).filter((url): url is string => Boolean(url));
+      return <article className="social-ig-card" key={media.id}>
+        {images.length > 0 && <div className="social-ig-images">{images.slice(0, 4).map((url, index) => <img key={`${media.id}-${index}`} src={url} alt={`Ảnh ${index + 1} trong bài Instagram`} loading="lazy"/>)}{images.length > 4 && <span>+{images.length - 4}</span>}</div>}
+        <div className="social-ig-card-body"><div className="social-ig-card-meta"><span>{media.media_type === "CAROUSEL_ALBUM" ? `Album · ${children.length} mục` : media.media_type === "VIDEO" ? "Video/Reel" : "Ảnh"}</span><time>{formatDate(media.timestamp)}</time></div><p>{media.caption || "Không có caption"}</p><div className="social-ig-card-actions">{media.permalink && <a href={media.permalink} target="_blank" rel="noreferrer">Mở trên Instagram ↗</a>}{canManageComments && typeof media.is_comment_enabled === "boolean" ? <button type="button" className="social-text-button" disabled={busy} onClick={() => void onUpdateComments(media.id, !media.is_comment_enabled)}>{media.is_comment_enabled ? "Tắt bình luận" : "Bật bình luận"}</button> : !canManageComments ? <small>Đổi bình luận cần quyền instagram_manage_comments.</small> : <small>Meta chưa trả trạng thái bình luận cho bài này.</small>}{canDelete ? <button type="button" className="social-text-button danger" disabled={busy} onClick={() => void onDelete(media.id)}>Xóa bài</button> : <small>Xóa cần quyền instagram_manage_contents.</small>}</div></div>
+      </article>;
+    })}</div>}
+    {hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void onLoadMore()} disabled={loading}>{loading ? "Đang tải…" : "Tải bài cũ hơn"}</button></div>}
+  </section>;
 }
 
 function PostList({ posts, loading, error, onRetry, onEdit, onAction, onDetails, busy, emptyText = "Chưa có nội dung trong mục này." }: { posts: SocialPost[]; loading: boolean; error: string; onRetry: () => Promise<void>; onEdit: (post: SocialPost) => void; onAction: (path: string, message: string) => void; onDetails: (post: SocialPost) => void; busy: boolean; emptyText?: string }) {

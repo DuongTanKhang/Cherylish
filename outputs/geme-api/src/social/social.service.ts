@@ -7,7 +7,7 @@ import { MediaAssetsService } from "../media/media-assets.service.js";
 import { SocialPublishQueue } from "./social.queue.js";
 import { aggregateSocialStatus, approvedSnapshotHash, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, facebookScopes, MetaRequestError, SocialMetaClient, socialMetaConfig } from "./social-meta.client.js";
-import { instagramScopes, SocialInstagramClient, socialInstagramConfig, type InstagramMedia } from "./social-instagram.client.js";
+import { instagramCommentScope, instagramDeleteScope, instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
 import { SocialThreadsClient, socialThreadsConfig } from "./social-threads.client.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
@@ -37,7 +37,7 @@ export class SocialService {
       threadsConfigured: socialThreadsConfig().configured && this.encryptionConfigured(),
       encryptionConfigured: this.encryptionConfigured(),
       permissionsRequired: [...instagramScopes, ...facebookScopes, ...threadsScopes],
-      accounts: connections.flatMap((connection) => connection.accounts.map((account) => ({ ...account, connectionId: connection.id, connectionName: connection.displayName, connectionStatus: connection.status, scopes: connection.scopes, missingScopes: (account.platform === "THREADS" ? threadsScopes : account.platform === "INSTAGRAM" ? instagramScopes : facebookScopes).filter((scope) => !connection.scopes.includes(scope)) }))),
+      accounts: connections.flatMap((connection) => connection.accounts.map((account) => ({ ...account, connectionId: connection.id, connectionName: connection.displayName, connectionStatus: connection.status, scopes: connection.scopes, canDeleteMedia: account.platform === "INSTAGRAM" && connection.scopes.includes(instagramDeleteScope), canManageComments: account.platform === "INSTAGRAM" && connection.scopes.includes(instagramCommentScope), missingScopes: (account.platform === "THREADS" ? threadsScopes : account.platform === "INSTAGRAM" ? instagramScopes : facebookScopes).filter((scope) => !connection.scopes.includes(scope)) }))),
       metrics: { drafts: byStatus.DRAFT || 0, scheduled: byStatus.SCHEDULED || 0, published: byStatus.PUBLISHED || 0, partial: byStatus.PARTIAL || 0, failed: byStatus.FAILED || 0, unknown: byStatus.UNKNOWN || 0 },
     };
   }
@@ -203,12 +203,12 @@ export class SocialService {
     return this.prisma.socialAccount.findMany({ where: { active: true, connection: { status: "ACTIVE" } }, select: { id: true, platform: true, remoteAccountId: true, displayName: true, username: true, linkedPageId: true, selected: true, connectionId: true, connection: { select: { displayName: true, status: true, scopes: true, userTokenExpiresAt: true } } }, orderBy: [{ platform: "asc" }, { displayName: "asc" }] });
   }
 
-  async syncInstagramMedia(actor: AdminIdentity, cursorInput: unknown) {
+  async instagramMediaPage(actor: AdminIdentity, cursorInput: unknown) {
     const cursor = typeof cursorInput === "string" && cursorInput.length <= 500 ? cursorInput : null;
     if (cursorInput != null && !cursor) throw new BadRequestException("Con trỏ phân trang Instagram không hợp lệ. Hãy bắt đầu đồng bộ lại.");
     const account = await this.prisma.socialAccount.findFirst({
       where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
-      select: { id: true, remoteAccountId: true, username: true, accessTokenCiphertext: true },
+      select: { id: true, remoteAccountId: true, username: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
     });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối. Vào Quản lý tài khoản để chọn tài khoản trước.");
 
@@ -217,88 +217,57 @@ export class SocialService {
     try { page = await this.instagram.mediaPage({ instagramId: account.remoteAccountId, token, after: cursor }); }
     catch (error) {
       const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_MEDIA_FETCH_FAILED";
-      this.logger.warn(JSON.stringify({ event: "social.instagram.media_sync_failed", adminId: actor.id, accountId: account.id, code }));
+      this.logger.warn(JSON.stringify({ event: "social.instagram.media_fetch_failed", adminId: actor.id, accountId: account.id, code }));
       if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
       throw new ServiceUnavailableException(`Không đọc được bài đăng Instagram (${code}). Kiểm tra quyền instagram_basic rồi thử lại.`);
     }
+    this.log("instagram.media_viewed", actor.id, account.id, { fetched: page.items.length, hasMore: page.hasMore });
+    return { account: account.username ? `@${account.username}` : account.remoteAccountId, items: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore, canDelete: account.connection.scopes.includes(instagramDeleteScope), canManageComments: account.connection.scopes.includes(instagramCommentScope) };
+  }
 
-    let imported = 0;
-    let updated = 0;
-    let unchanged = 0;
-    let failed = 0;
-    let imageFailures = 0;
-    for (const media of page.items) {
-      const publishedAt = media.timestamp && Number.isFinite(Date.parse(media.timestamp)) ? new Date(media.timestamp) : null;
-      const existing = await this.prisma.socialPostTarget.findFirst({ where: { accountId: account.id, remoteMediaId: media.id }, select: { id: true, caption: true, permalink: true, publishedAt: true } });
-      if (existing) {
-        const caption = typeof media.caption === "string" ? media.caption.slice(0, 2200) : existing.caption;
-        const nextPermalink = media.permalink || existing.permalink;
-        const nextPublishedAt = publishedAt || existing.publishedAt;
-        const changed = caption !== existing.caption || nextPermalink !== existing.permalink || nextPublishedAt?.getTime() !== existing.publishedAt?.getTime();
-        if (changed) {
-          await this.prisma.socialPostTarget.update({ where: { id: existing.id }, data: { caption, permalink: nextPermalink, publishedAt: nextPublishedAt } });
-          updated++;
-        } else unchanged++;
-        continue;
-      }
-
-      const candidates = this.instagramImageCandidates(media);
-      const assets: Array<{ id: string; remoteId: string }> = [];
-      for (let index = 0; index < candidates.length; index++) {
-        const candidate = candidates[index];
-        try {
-          const downloaded = await this.downloadInstagramImage(candidate.url);
-          if (!downloaded) continue;
-          const asset = await this.media.save({
-            filename: `instagram-${media.id}-${index + 1}.${downloaded.extension}`,
-            mimeType: downloaded.mimeType,
-            bytes: downloaded.bytes,
-            sourceKey: `social/instagram/${account.remoteAccountId}/${media.id}/${candidate.id}`,
-            alt: (media.caption || `Ảnh từ bài đăng Instagram ${media.id}`).slice(0, 240),
-          });
-          assets.push({ id: asset.id, remoteId: candidate.id });
-        } catch (error) {
-          imageFailures++;
-          this.logger.warn(JSON.stringify({ event: "social.instagram.media_asset_import_failed", accountId: account.id, mediaId: media.id, assetIndex: index, code: error instanceof Error ? error.name : "UNKNOWN", detail: error instanceof Error ? error.message.slice(0, 240) : "Unexpected media storage error" }));
-        }
-      }
-
-      const caption = typeof media.caption === "string" ? media.caption.slice(0, 2200) : "";
-      const titleText = caption.trim().split(/\r?\n/, 1)[0]?.trim() || `Bài đăng Instagram ${publishedAt ? publishedAt.toLocaleDateString("vi-VN") : media.id}`;
-      try {
-        const created = await this.prisma.$transaction(async (tx) => {
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${account.id}), hashtext(${media.id}))`;
-          const duplicate = await tx.socialPostTarget.findFirst({ where: { accountId: account.id, remoteMediaId: media.id }, select: { id: true } });
-          if (duplicate) return false;
-          await tx.socialPost.create({
-            data: {
-              title: `Instagram · ${titleText}`.slice(0, 180),
-              status: "PUBLISHED",
-              createdByAdminId: actor.id,
-              updatedByAdminId: actor.id,
-              targets: { create: {
-                accountId: account.id,
-                platform: "INSTAGRAM",
-                caption,
-                status: "PUBLISHED",
-                remoteMediaId: media.id,
-                permalink: media.permalink || null,
-                publishedAt,
-                mediaAssetId: assets[0]?.id,
-                ...(assets.length ? { importedMediaAssets: { create: assets.map((asset, sortOrder) => ({ mediaAssetId: asset.id, instagramMediaId: asset.remoteId, sortOrder })) } } : {}),
-              } },
-            },
-          });
-          return true;
-        });
-        if (created) imported++; else unchanged++;
-      } catch (error) {
-        failed++;
-        this.logger.error(JSON.stringify({ event: "social.instagram.media_record_import_failed", adminId: actor.id, accountId: account.id, mediaId: media.id, code: error instanceof Error ? error.name : "UNKNOWN", detail: error instanceof Error ? error.message.slice(0, 240) : "Unexpected database error" }));
-      }
+  async deleteInstagramMedia(actor: AdminIdentity, mediaIdInput: unknown) {
+    const mediaId = typeof mediaIdInput === "string" ? mediaIdInput.trim() : "";
+    if (!/^\d{1,40}$/.test(mediaId)) throw new BadRequestException("Mã bài đăng Instagram không hợp lệ.");
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
+    if (!account.connection.scopes.includes(instagramDeleteScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_contents. Bật quyền này trong cấu hình Instagram Login rồi kết nối lại tài khoản.");
+    try {
+      const result = await this.instagram.deleteMedia(mediaId, decryptMetaToken(account.accessTokenCiphertext));
+      if (result.success !== true && result.deleted_id !== mediaId) throw new MetaRequestError("INSTAGRAM_DELETE_RESPONSE_INVALID", false);
+    } catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_DELETE_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.media_delete_failed", adminId: actor.id, accountId: account.id, mediaId, code }));
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
+      throw new ServiceUnavailableException(`Instagram không xóa được bài này (${code}). Kiểm tra quyền của ứng dụng và trạng thái bài đăng.`);
     }
-    this.log("instagram.media_synced", actor.id, account.id, { fetched: page.items.length, imported, updated, unchanged, failed, imageFailures, hasMore: page.hasMore });
-    return { account: account.username ? `@${account.username}` : account.remoteAccountId, fetched: page.items.length, imported, updated, unchanged, failed, imageFailures, nextCursor: page.nextCursor, hasMore: page.hasMore };
+    this.log("instagram.media_deleted", actor.id, account.id, { mediaId });
+    return { deleted: true, mediaId };
+  }
+
+  async updateInstagramComments(actor: AdminIdentity, mediaIdInput: unknown, enabledInput: unknown) {
+    const mediaId = typeof mediaIdInput === "string" ? mediaIdInput.trim() : "";
+    if (!/^\d{1,40}$/.test(mediaId)) throw new BadRequestException("Mã bài đăng Instagram không hợp lệ.");
+    if (typeof enabledInput !== "boolean") throw new BadRequestException("Trạng thái bình luận phải là true hoặc false.");
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Bật quyền này trong cấu hình Instagram Login rồi kết nối lại tài khoản.");
+    try {
+      const result = await this.instagram.updateComments(mediaId, decryptMetaToken(account.accessTokenCiphertext), enabledInput);
+      if (result.success !== true) throw new MetaRequestError("INSTAGRAM_COMMENT_SETTING_RESPONSE_INVALID", false);
+    } catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_COMMENT_SETTING_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.media_comment_setting_failed", adminId: actor.id, accountId: account.id, mediaId, code }));
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
+      throw new ServiceUnavailableException(`Instagram không thể cập nhật trạng thái bình luận (${code}).`);
+    }
+    this.log("instagram.media_comments_updated", actor.id, account.id, { mediaId, enabled: enabledInput });
+    return { mediaId, isCommentEnabled: enabledInput };
   }
 
   async disconnect(actor: AdminIdentity, connectionId: string) {
@@ -692,41 +661,6 @@ export class SocialService {
 
   private async enqueueTargets(targets: Array<{ id: string; status: string; approvedRevision: number | null; nextAttemptAt?: Date | null }>, revision: number) {
     for (const target of targets) if (target.status === "SCHEDULED" && target.approvedRevision === revision) await this.queue.enqueue(target.id, revision, target.nextAttemptAt || new Date());
-  }
-
-  private instagramImageCandidates(media: InstagramMedia) {
-    const children = media.media_type === "CAROUSEL_ALBUM" ? media.children?.data || [] : [];
-    const rows = children.length ? children : [media];
-    return rows.flatMap((row) => {
-      const url = row.media_type === "VIDEO" ? row.thumbnail_url : row.media_url || row.thumbnail_url;
-      return url ? [{ id: row.id, url }] : [];
-    });
-  }
-
-  private async downloadInstagramImage(source: string) {
-    let url: URL;
-    try { url = new URL(source); } catch { return null; }
-    const isMetaMediaHost = (hostname: string) => hostname === "fbcdn.net" || hostname.endsWith(".fbcdn.net") || hostname === "cdninstagram.com" || hostname.endsWith(".cdninstagram.com");
-    for (let redirects = 0; redirects <= 3; redirects++) {
-      if (url.protocol !== "https:" || !isMetaMediaHost(url.hostname) || url.username || url.password) return null;
-      const response = await fetch(url, { redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(20_000) });
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location = response.headers.get("location");
-        if (!location || redirects === 3) return null;
-        url = new URL(location, url);
-        continue;
-      }
-      if (!response.ok) return null;
-      const mimeType = (response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
-      const extension = mimeType === "image/jpeg" ? "jpg" : mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : null;
-      if (!extension) return null;
-      const contentLength = Number(response.headers.get("content-length") || 0);
-      if (contentLength > 20 * 1024 * 1024) return null;
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (!bytes.byteLength || bytes.byteLength > 20 * 1024 * 1024) return null;
-      return { mimeType, extension, bytes };
-    }
-    return null;
   }
 
   private safePost<T extends { targets: Array<Record<string, any>> }>(post: T) {

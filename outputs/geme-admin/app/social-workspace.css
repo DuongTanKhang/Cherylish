@@ -135,6 +135,24 @@
 .social-search-field { min-width: 230px; }
 .social-filter-field { min-width: 190px; }
 .social-sync-hint { margin: -4px 20px 12px; color: #758179; font-size: 14px; line-height: 1.5; }
+.social-instagram-library { margin: 0 20px 20px; padding: 16px; border: 1px solid #e5ebe7; border-radius: 10px; background: #fbfcfb; }
+.social-instagram-library-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.social-instagram-library-heading h3 { margin: 4px 0; color: #34443b; font-size: 19px; }
+.social-instagram-library-heading p { margin: 4px 0 0; color: #758179; font-size: 14px; line-height: 1.45; }
+.social-ig-library-empty { margin: 0 20px 20px; padding: 18px; border: 1px dashed #dce5df; border-radius: 8px; color: #718078; background: #fafcfb; font-size: 15px; }
+.social-instagram-library > .social-ig-library-empty { margin: 0; }
+.social-ig-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+.social-ig-card { min-width: 0; overflow: hidden; border: 1px solid #e6ece8; border-radius: 8px; background: #fff; }
+.social-ig-images { display: grid; position: relative; grid-template-columns: repeat(2, minmax(0, 1fr)); aspect-ratio: 1; overflow: hidden; background: #f0f3f1; }
+.social-ig-images img { width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: cover; }
+.social-ig-images > span { position: absolute; right: 8px; bottom: 8px; display: grid; width: 34px; height: 34px; place-items: center; border-radius: 50%; color: #fff; background: rgb(36 50 42 / 78%); font-size: 14px; font-weight: 650; }
+.social-ig-card-body { display: grid; gap: 10px; padding: 12px; }
+.social-ig-card-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px 10px; color: #758179; font-size: 13px; }
+.social-ig-card-body > p { display: -webkit-box; min-height: 44px; overflow: hidden; margin: 0; color: #45564c; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.social-ig-card-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 8px; border-top: 1px solid #edf1ee; }
+.social-ig-card-actions a { color: #47765c; font-size: 14px; font-weight: 650; text-decoration: none; }
+.social-ig-card-actions small { color: #7d8982; font-size: 12px; line-height: 1.4; }
+.social-local-library-heading { margin: 0; padding: 16px 22px 8px; color: #516258; font-size: 16px; }
 .social-toolbar-controls input::placeholder { color: #929d96; }
 .social-post-list { display: grid; }
 .social-post-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 17px 22px; border-bottom: 1px solid #edf1ee; }
