@@ -1,73 +1,72 @@
 import { MetaRequestError } from "./social-meta.client.js";
 
-const instagramScopes = ["instagram_business_basic", "instagram_business_content_publish"];
+export const instagramScopes = ["instagram_basic", "instagram_content_publish"];
 
 export function socialInstagramConfig() {
   const appId = process.env.SOCIAL_INSTAGRAM_APP_ID?.trim() || "";
   const appSecret = process.env.SOCIAL_INSTAGRAM_APP_SECRET || "";
+  const configId = process.env.SOCIAL_INSTAGRAM_CONFIG_ID?.trim() || "";
   const redirectUri = process.env.SOCIAL_INSTAGRAM_REDIRECT_URI?.trim() || "";
   const graphVersion = process.env.SOCIAL_INSTAGRAM_GRAPH_API_VERSION?.trim() || "";
   const returnUrl = process.env.SOCIAL_INSTAGRAM_ADMIN_RETURN_URL?.trim() || "";
-  const configured = Boolean(appId && appSecret && redirectUri && /^v\d+\.0$/.test(graphVersion) && returnUrl);
-  if (!configured) return { configured: false as const, appId, appSecret, redirectUri, graphVersion, returnUrl };
+  const configured = Boolean(appId && appSecret && configId && redirectUri && /^v\d+\.0$/.test(graphVersion) && returnUrl);
+  if (!configured) return { configured: false as const, appId, appSecret, configId, redirectUri, graphVersion, returnUrl };
   const callback = new URL(redirectUri);
   const adminReturn = new URL(returnUrl);
   if (process.env.NODE_ENV === "production" && (callback.protocol !== "https:" || adminReturn.protocol !== "https:")) throw new Error("Instagram OAuth and admin return URLs must use HTTPS in production.");
   const allowedOrigins = new Set((process.env.SOCIAL_INSTAGRAM_ADMIN_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean));
   if (process.env.NODE_ENV === "production" && !allowedOrigins.size) throw new Error("SOCIAL_INSTAGRAM_ADMIN_ORIGINS is required in production.");
   if (allowedOrigins.size && !allowedOrigins.has(adminReturn.origin)) throw new Error("SOCIAL_INSTAGRAM_ADMIN_RETURN_URL origin is not in SOCIAL_INSTAGRAM_ADMIN_ORIGINS.");
-  return { configured: true as const, appId, appSecret, redirectUri, graphVersion, returnUrl };
+  return { configured: true as const, appId, appSecret, configId, redirectUri, graphVersion, returnUrl };
 }
 
 type InstagramReply<T> = T & { error?: { code?: number; message?: string }; error_message?: string; error_type?: string };
+type UnifiedAccount = { id: string; username?: string };
 
 export class SocialInstagramClient {
   private readonly config = socialInstagramConfig();
-  private graph(path: string) { return `https://graph.instagram.com/${this.config.graphVersion}/${path.replace(/^\//, "")}`; }
+  private graph(path: string) { return `https://graph.facebook.com/${this.config.graphVersion}/${path.replace(/^\//, "")}`; }
 
   authorizationUrl(state: string) {
     if (!this.config.configured) throw new Error("SOCIAL_INSTAGRAM_NOT_CONFIGURED");
-    const url = new URL("https://www.instagram.com/oauth/authorize");
+    const url = new URL("https://www.facebook.com/dialog/oauth");
     url.searchParams.set("client_id", this.config.appId);
+    url.searchParams.set("config_id", this.config.configId);
     url.searchParams.set("redirect_uri", this.config.redirectUri);
     url.searchParams.set("response_type", "code");
-    url.searchParams.set("scope", instagramScopes.join(","));
     url.searchParams.set("state", state);
-    url.searchParams.set("enable_fb_login", "false");
+    url.searchParams.set("prompt", "login");
     return url.toString();
   }
 
   async completeOAuth(code: string) {
     if (!this.config.configured) throw new Error("SOCIAL_INSTAGRAM_NOT_CONFIGURED");
-    const form = new FormData();
-    form.set("client_id", this.config.appId);
-    form.set("client_secret", this.config.appSecret);
-    form.set("grant_type", "authorization_code");
-    form.set("redirect_uri", this.config.redirectUri);
-    form.set("code", code);
-    const shortReply = await this.call<{ access_token?: string; user_id?: string; permissions?: string | string[]; data?: Array<{ access_token?: string; user_id?: string; permissions?: string | string[] }> }>("https://api.instagram.com/oauth/access_token", "POST", form);
-    const short = Array.isArray(shortReply.data) ? shortReply.data[0] || {} : shortReply;
-    if (!short.access_token || !short.user_id) throw new MetaRequestError("INSTAGRAM_OAUTH_RESPONSE_INVALID", false);
-    const longUrl = new URL("https://graph.instagram.com/access_token");
-    longUrl.searchParams.set("grant_type", "ig_exchange_token");
-    longUrl.searchParams.set("client_secret", this.config.appSecret);
-    longUrl.searchParams.set("access_token", short.access_token);
-    const long = await this.call<{ access_token?: string; expires_in?: number }>(longUrl);
-    if (!long.access_token) throw new MetaRequestError("INSTAGRAM_LONG_TOKEN_INVALID", false);
-    const profileReply = await this.graphGet<{ user_id?: string; id?: string; username?: string; name?: string; data?: Array<{ user_id?: string; id?: string; username?: string; name?: string }> }>("me", long.access_token, { fields: "user_id,id,username,name" });
-    const profile = Array.isArray(profileReply.data) ? profileReply.data[0] || {} : profileReply;
-    const userId = profile.user_id || profile.id || short.user_id;
-    if (userId !== short.user_id) throw new MetaRequestError("INSTAGRAM_PROFILE_MISMATCH", false);
-    const shortScopes = Array.isArray(short.permissions) ? short.permissions : typeof short.permissions === "string" ? short.permissions.split(",") : instagramScopes;
-    const granted = shortScopes.filter((scope) => instagramScopes.includes(scope));
-    if (!granted.length) granted.push(...instagramScopes);
+    const tokenUrl = new URL(this.graph("oauth/access_token"));
+    tokenUrl.searchParams.set("client_id", this.config.appId);
+    tokenUrl.searchParams.set("client_secret", this.config.appSecret);
+    tokenUrl.searchParams.set("code", code);
+    const tokenReply = await this.call<{ access_token?: string; token_type?: string; expires_in?: number }>(tokenUrl);
+    if (!tokenReply.access_token) throw new MetaRequestError("INSTAGRAM_OAUTH_TOKEN_INVALID", false);
+
+    const business = await this.graphGet<{ client_business_id?: string }>("me", tokenReply.access_token, { fields: "client_business_id" });
+    const businessId = business.client_business_id;
+    if (!businessId) throw new MetaRequestError("INSTAGRAM_BUSINESS_ID_MISSING", false);
+
+    const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username", limit: "100" });
+    const accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
+    if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
+    const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
     return {
-      userId,
-      username: profile.username || null,
-      displayName: (profile.username ? `@${profile.username}` : profile.name || `Instagram ${userId}`).slice(0, 180),
-      token: long.access_token,
-      expiresAt: long.expires_in ? new Date(Date.now() + Number(long.expires_in) * 1000) : new Date(Date.now() + 60 * 24 * 60 * 60_000),
-      scopes: granted,
+      businessId,
+      displayName: `Instagram Business ${businessId}`.slice(0, 180),
+      token: tokenReply.access_token,
+      expiresAt,
+      scopes: instagramScopes,
+      accounts: accounts.map((account) => ({
+        userId: account.id,
+        username: account.username || null,
+        displayName: (account.username ? `@${account.username}` : `Instagram ${account.id}`).slice(0, 180),
+      })),
     };
   }
 
@@ -93,21 +92,11 @@ export class SocialInstagramClient {
     return result.permalink || null;
   }
 
-  async refreshToken(token: string) {
-    const url = new URL("https://graph.instagram.com/refresh_access_token");
-    url.searchParams.set("grant_type", "ig_refresh_token");
-    url.searchParams.set("access_token", token);
-    const result = await this.call<{ access_token?: string; expires_in?: number }>(url);
-    if (!result.access_token) throw new MetaRequestError("INSTAGRAM_REFRESH_RESPONSE_INVALID", false, false, true);
-    return { token: result.access_token, expiresAt: result.expires_in ? new Date(Date.now() + Number(result.expires_in) * 1000) : new Date(Date.now() + 60 * 24 * 60 * 60_000) };
-  }
-
   async reconcile(input: { instagramId: string; token: string; containerId: string | null; mediaId: string | null }) {
     if (!input.containerId && !input.mediaId) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "REMOTE_ID_MISSING" };
     try {
-      const accountReply = await this.graphGet<{ user_id?: string; id?: string; data?: Array<{ user_id?: string; id?: string }> }>("me", input.token, { fields: "user_id,id" });
-      const account = Array.isArray(accountReply.data) ? accountReply.data[0] || {} : accountReply;
-      if ((account.user_id || account.id) !== input.instagramId) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "INSTAGRAM_TARGET_MISMATCH" };
+      const accountReply = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", input.token, { fields: "id", limit: "100" });
+      if (!(accountReply.data || []).some((account) => account.id === input.instagramId)) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "INSTAGRAM_TARGET_MISMATCH" };
       if (input.mediaId) {
         const media = await this.graphGet<{ id?: string; permalink?: string; timestamp?: string }>(input.mediaId, input.token, { fields: "id,permalink,timestamp" });
         if (media.id === input.mediaId) return { decision: "CONFIRMED_PUBLISHED" as const, remoteId: media.id, permalink: media.permalink || null, publishedAt: media.timestamp && Number.isFinite(Date.parse(media.timestamp)) ? new Date(media.timestamp) : null, code: "INSTAGRAM_MEDIA_CONFIRMED" };
@@ -144,10 +133,9 @@ export class SocialInstagramClient {
     return this.call<T>(url, "POST", body, publishing);
   }
 
-  private async call<T>(url: string | URL, method: "GET" | "POST" = "GET", parameters?: Record<string, string> | URLSearchParams | FormData, publishing = false): Promise<T> {
+  private async call<T>(url: string | URL, method: "GET" | "POST" = "GET", parameters?: URLSearchParams, publishing = false): Promise<T> {
     try {
-      const body = parameters instanceof URLSearchParams || parameters instanceof FormData ? parameters : parameters ? new URLSearchParams(parameters) : undefined;
-      const response = await fetch(url, { method, headers: { Accept: "application/json", ...(body && !(body instanceof FormData) ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) }, ...(body ? { body } : {}), cache: "no-store", signal: AbortSignal.timeout(30_000) });
+      const response = await fetch(url, { method, headers: { Accept: "application/json", ...(parameters ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) }, ...(parameters ? { body: parameters } : {}), cache: "no-store", signal: AbortSignal.timeout(30_000) });
       const result = await response.json().catch(() => ({})) as InstagramReply<T>;
       if (!response.ok || result.error || result.error_message) {
         const code = typeof result.error?.code === "number" ? `INSTAGRAM_GRAPH_${result.error.code}` : `INSTAGRAM_HTTP_${response.status}`;

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, HttpException, Logger, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { AdminAuthGuard } from "../admin-auth/admin-auth.guard.js";
 import { RequireAdminPermissions } from "../admin-auth/admin-permissions.js";
 import type { AdminIdentity } from "../admin-auth/admin-auth.service.js";
@@ -7,6 +8,8 @@ import { MetaRequestError } from "./social-meta.client.js";
 
 type AdminRequest = { adminIdentity: AdminIdentity };
 type RedirectResponse = { redirect(statusCode: number, url: string): unknown };
+type InstagramWebhookRequest = { rawBody?: Buffer; headers: Record<string, string | string[] | undefined> };
+type WebhookResponse = { status(statusCode: number): WebhookResponse; send(body?: string): unknown };
 
 @Controller("admin/social")
 @UseGuards(AdminAuthGuard)
@@ -56,6 +59,30 @@ export class InstagramOAuthCallbackController {
       this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.denied", code: "INSTAGRAM_OAUTH_DENIED" }));
     }
     return response.redirect(302, await this.social.instagramOAuthReturnUrl(result));
+  }
+
+  @Get("webhook")
+  webhookHandshake(@Query() query: Record<string, string>, @Res() response: WebhookResponse) {
+    const verifyToken = process.env.SOCIAL_INSTAGRAM_WEBHOOK_VERIFY_TOKEN?.trim();
+    const challenge = query["hub.challenge"];
+    if (!verifyToken || query["hub.mode"] !== "subscribe" || query["hub.verify_token"] !== verifyToken || !challenge) {
+      return response.status(403).send("Forbidden");
+    }
+    return response.status(200).send(challenge);
+  }
+
+  @Post("webhook")
+  webhookEvent(@Req() request: InstagramWebhookRequest, @Res() response: WebhookResponse) {
+    const appSecret = process.env.SOCIAL_INSTAGRAM_APP_SECRET || "";
+    const signatureHeader = request.headers["x-hub-signature-256"];
+    const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
+    const rawBody = request.rawBody;
+    if (!appSecret || !rawBody || !signature?.startsWith("sha256=")) return response.status(401).send("Unauthorized");
+    const expected = Buffer.from(`sha256=${createHmac("sha256", appSecret).update(rawBody).digest("hex")}`);
+    const provided = Buffer.from(signature);
+    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return response.status(401).send("Unauthorized");
+    // Cherylish currently consumes no Instagram webhook event fields.
+    return response.status(200).send("EVENT_RECEIVED");
   }
 }
 

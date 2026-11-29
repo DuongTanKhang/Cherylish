@@ -7,11 +7,10 @@ import { MediaAssetsService } from "../media/media-assets.service.js";
 import { SocialPublishQueue } from "./social.queue.js";
 import { aggregateSocialStatus, approvedSnapshotHash, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, facebookScopes, MetaRequestError, SocialMetaClient, socialMetaConfig } from "./social-meta.client.js";
-import { SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
+import { instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
 import { SocialThreadsClient, socialThreadsConfig } from "./social-threads.client.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
-const instagramScopes = ["instagram_business_basic", "instagram_business_content_publish"];
 const threadsScopes = ["threads_basic", "threads_content_publish"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -55,7 +54,7 @@ export class SocialService {
   }
 
   async startInstagramOAuth(actor: AdminIdentity) {
-    if (!socialInstagramConfig().configured) throw new ServiceUnavailableException("Instagram Login chưa cấu hình đầy đủ ở server.");
+    if (!socialInstagramConfig().configured) throw new ServiceUnavailableException("Instagram Unified Login chưa cấu hình đầy đủ ở server.");
     try { encryptMetaToken("configuration-check"); } catch { throw new ServiceUnavailableException("SOCIAL_META_ENCRYPTION_KEY chưa cấu hình đúng (cần khóa base64 32 byte)."); }
     const state = randomBytes(32).toString("base64url");
     const stateHash = createHash("sha256").update(state).digest("hex");
@@ -116,18 +115,26 @@ export class SocialService {
     if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Instagram OAuth.");
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.instagram.completeOAuth(code);
-    const remoteKey = `instagram:${result.userId}`;
-    const current = await this.prisma.socialConnection.findFirst({ where: { metaUserId: remoteKey, status: { not: "DISCONNECTED" } } });
-    const connection = current
-      ? await this.prisma.socialConnection.update({ where: { id: current.id }, data: { displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.token), userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
-      : await this.prisma.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: encryptMetaToken(result.token), userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
-    await this.prisma.socialAccount.upsert({
-      where: { platform_remoteAccountId: { platform: "INSTAGRAM", remoteAccountId: result.userId } },
-      create: { connectionId: connection.id, platform: "INSTAGRAM", remoteAccountId: result.userId, displayName: result.displayName, username: result.username, accessTokenCiphertext: encryptMetaToken(result.token), active: true },
-      update: { connectionId: connection.id, displayName: result.displayName, username: result.username, linkedPageId: null, accessTokenCiphertext: encryptMetaToken(result.token), active: true },
+    const remoteKey = `instagram-business:${result.businessId}`;
+    const tokenCiphertext = encryptMetaToken(result.token);
+    const connection = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.socialConnection.findFirst({ where: { metaUserId: remoteKey } });
+      const saved = existing
+        ? await tx.socialConnection.update({ where: { id: existing.id }, data: { displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
+        : await tx.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
+      const accountIds = result.accounts.map((account) => account.userId);
+      await tx.socialAccount.updateMany({ where: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: { notIn: accountIds } }, data: { active: false } });
+      for (const account of result.accounts) {
+        await tx.socialAccount.upsert({
+          where: { platform_remoteAccountId: { platform: "INSTAGRAM", remoteAccountId: account.userId } },
+          create: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: account.userId, displayName: account.displayName, username: account.username, accessTokenCiphertext: tokenCiphertext, active: true },
+          update: { connectionId: saved.id, displayName: account.displayName, username: account.username, linkedPageId: null, accessTokenCiphertext: tokenCiphertext, active: true },
+        });
+      }
+      return saved;
     });
-    this.log("instagram.oauth.completed", oauthState.adminId, connection.id, { accountCount: 1 });
-    return { connected: true, connectionId: connection.id, accountCount: 1 };
+    this.log("instagram.oauth.completed", oauthState.adminId, connection.id, { accountCount: result.accounts.length });
+    return { connected: true, connectionId: connection.id, accountCount: result.accounts.length };
   }
 
   async completeThreadsOAuth(stateInput: unknown, codeInput: unknown) {

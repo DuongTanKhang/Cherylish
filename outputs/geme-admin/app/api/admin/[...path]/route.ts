@@ -32,6 +32,12 @@ function jsonError(message: string, status: number, details: { errorCode?: strin
   return NextResponse.json({ message, ...details }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
+function isPublicSocialEndpoint(path: string[]) {
+  return path[0] === "social"
+    && ((["meta", "instagram", "threads"].includes(path[1]) && path[2] === "callback" && path.length === 3)
+      || (path[1] === "instagram" && path[2] === "webhook" && path.length === 3));
+}
+
 async function login(request: NextRequest) {
   if (!hasSameOrigin(request)) return jsonError("Yêu cầu không hợp lệ.", 403);
   let body: { email?: unknown; password?: unknown };
@@ -87,17 +93,16 @@ async function proxy(request: NextRequest, context: RouteContext) {
 
   if (path.join("/") === "auth/login" && request.method === "POST") return login(request);
   if (path.join("/") === "auth/logout" && request.method === "POST") return logout(request);
-  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !hasSameOrigin(request)) return jsonError("Yêu cầu không hợp lệ.", 403);
+  const isPublicCallbackOrWebhook = isPublicSocialEndpoint(path);
+  if (!isPublicCallbackOrWebhook && !["GET", "HEAD", "OPTIONS"].includes(request.method) && !hasSameOrigin(request)) return jsonError("Yêu cầu không hợp lệ.", 403);
 
   const token = request.cookies.get(ADMIN_COOKIE)?.value;
-  if (!token) return jsonError("Phiên quản trị đã hết hạn. Vui lòng đăng nhập lại.", 401);
+  if (!token && !isPublicCallbackOrWebhook) return jsonError("Phiên quản trị đã hết hạn. Vui lòng đăng nhập lại.", 401);
 
   const targetUrl = buildAdminApiTarget(apiBaseUrl(), path, request.nextUrl.search);
-  const headers = new Headers({
-    Accept: request.headers.get("accept") || "application/json",
-    Authorization: `Bearer ${token}`,
-  });
-  for (const name of ["content-type", "accept-language", "last-event-id", "idempotency-key"]) {
+  const headers = new Headers({ Accept: request.headers.get("accept") || "application/json" });
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  for (const name of ["content-type", "accept-language", "last-event-id", "idempotency-key", "x-hub-signature-256"]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }

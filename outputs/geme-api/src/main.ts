@@ -83,7 +83,12 @@ async function bootstrap() {
 
   // Apply limits before parsing request bodies so rejected traffic cannot
   // consume JSON parser memory or CPU first.
-  app.useBodyParser("json", { limit: "12mb" });
+  app.useBodyParser("json", {
+    limit: "12mb",
+    verify: (request, _response, buffer) => {
+      (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
+    },
+  });
   app.useBodyParser("urlencoded", { extended: true, limit: "12mb" });
 
   const configuredOrigins = process.env.CORS_ORIGINS?.trim();
