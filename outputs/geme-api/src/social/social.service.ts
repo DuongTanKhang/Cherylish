@@ -7,7 +7,7 @@ import { MediaAssetsService } from "../media/media-assets.service.js";
 import { SocialPublishQueue } from "./social.queue.js";
 import { aggregateSocialStatus, approvedSnapshotHash, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, facebookScopes, MetaRequestError, SocialMetaClient, socialMetaConfig } from "./social-meta.client.js";
-import { instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
+import { instagramScopes, SocialInstagramClient, socialInstagramConfig, type InstagramMedia } from "./social-instagram.client.js";
 import { SocialThreadsClient, socialThreadsConfig } from "./social-threads.client.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
@@ -203,6 +203,104 @@ export class SocialService {
     return this.prisma.socialAccount.findMany({ where: { active: true, connection: { status: "ACTIVE" } }, select: { id: true, platform: true, remoteAccountId: true, displayName: true, username: true, linkedPageId: true, selected: true, connectionId: true, connection: { select: { displayName: true, status: true, scopes: true, userTokenExpiresAt: true } } }, orderBy: [{ platform: "asc" }, { displayName: "asc" }] });
   }
 
+  async syncInstagramMedia(actor: AdminIdentity, cursorInput: unknown) {
+    const cursor = typeof cursorInput === "string" && cursorInput.length <= 500 ? cursorInput : null;
+    if (cursorInput != null && !cursor) throw new BadRequestException("Con trỏ phân trang Instagram không hợp lệ. Hãy bắt đầu đồng bộ lại.");
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, remoteAccountId: true, username: true, accessTokenCiphertext: true },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối. Vào Quản lý tài khoản để chọn tài khoản trước.");
+
+    const token = decryptMetaToken(account.accessTokenCiphertext);
+    let page: Awaited<ReturnType<SocialInstagramClient["mediaPage"]>>;
+    try { page = await this.instagram.mediaPage({ instagramId: account.remoteAccountId, token, after: cursor }); }
+    catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_MEDIA_FETCH_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.media_sync_failed", adminId: actor.id, accountId: account.id, code }));
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
+      throw new ServiceUnavailableException(`Không đọc được bài đăng Instagram (${code}). Kiểm tra quyền instagram_basic rồi thử lại.`);
+    }
+
+    let imported = 0;
+    let updated = 0;
+    let unchanged = 0;
+    let failed = 0;
+    let imageFailures = 0;
+    for (const media of page.items) {
+      const publishedAt = media.timestamp && Number.isFinite(Date.parse(media.timestamp)) ? new Date(media.timestamp) : null;
+      const existing = await this.prisma.socialPostTarget.findFirst({ where: { accountId: account.id, remoteMediaId: media.id }, select: { id: true, caption: true, permalink: true, publishedAt: true } });
+      if (existing) {
+        const caption = typeof media.caption === "string" ? media.caption.slice(0, 2200) : existing.caption;
+        const nextPermalink = media.permalink || existing.permalink;
+        const nextPublishedAt = publishedAt || existing.publishedAt;
+        const changed = caption !== existing.caption || nextPermalink !== existing.permalink || nextPublishedAt?.getTime() !== existing.publishedAt?.getTime();
+        if (changed) {
+          await this.prisma.socialPostTarget.update({ where: { id: existing.id }, data: { caption, permalink: nextPermalink, publishedAt: nextPublishedAt } });
+          updated++;
+        } else unchanged++;
+        continue;
+      }
+
+      const candidates = this.instagramImageCandidates(media);
+      const assets: Array<{ id: string; remoteId: string }> = [];
+      for (let index = 0; index < candidates.length; index++) {
+        const candidate = candidates[index];
+        try {
+          const downloaded = await this.downloadInstagramImage(candidate.url);
+          if (!downloaded) continue;
+          const asset = await this.media.save({
+            filename: `instagram-${media.id}-${index + 1}.${downloaded.extension}`,
+            mimeType: downloaded.mimeType,
+            bytes: downloaded.bytes,
+            sourceKey: `social/instagram/${account.remoteAccountId}/${media.id}/${candidate.id}`,
+            alt: (media.caption || `Ảnh từ bài đăng Instagram ${media.id}`).slice(0, 240),
+          });
+          assets.push({ id: asset.id, remoteId: candidate.id });
+        } catch (error) {
+          imageFailures++;
+          this.logger.warn(JSON.stringify({ event: "social.instagram.media_asset_import_failed", accountId: account.id, mediaId: media.id, assetIndex: index, code: error instanceof Error ? error.name : "UNKNOWN", detail: error instanceof Error ? error.message.slice(0, 240) : "Unexpected media storage error" }));
+        }
+      }
+
+      const caption = typeof media.caption === "string" ? media.caption.slice(0, 2200) : "";
+      const titleText = caption.trim().split(/\r?\n/, 1)[0]?.trim() || `Bài đăng Instagram ${publishedAt ? publishedAt.toLocaleDateString("vi-VN") : media.id}`;
+      try {
+        const created = await this.prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${account.id}), hashtext(${media.id}))`;
+          const duplicate = await tx.socialPostTarget.findFirst({ where: { accountId: account.id, remoteMediaId: media.id }, select: { id: true } });
+          if (duplicate) return false;
+          await tx.socialPost.create({
+            data: {
+              title: `Instagram · ${titleText}`.slice(0, 180),
+              status: "PUBLISHED",
+              createdByAdminId: actor.id,
+              updatedByAdminId: actor.id,
+              targets: { create: {
+                accountId: account.id,
+                platform: "INSTAGRAM",
+                caption,
+                status: "PUBLISHED",
+                remoteMediaId: media.id,
+                permalink: media.permalink || null,
+                publishedAt,
+                mediaAssetId: assets[0]?.id,
+                ...(assets.length ? { importedMediaAssets: { create: assets.map((asset, sortOrder) => ({ mediaAssetId: asset.id, instagramMediaId: asset.remoteId, sortOrder })) } } : {}),
+              } },
+            },
+          });
+          return true;
+        });
+        if (created) imported++; else unchanged++;
+      } catch (error) {
+        failed++;
+        this.logger.error(JSON.stringify({ event: "social.instagram.media_record_import_failed", adminId: actor.id, accountId: account.id, mediaId: media.id, code: error instanceof Error ? error.name : "UNKNOWN", detail: error instanceof Error ? error.message.slice(0, 240) : "Unexpected database error" }));
+      }
+    }
+    this.log("instagram.media_synced", actor.id, account.id, { fetched: page.items.length, imported, updated, unchanged, failed, imageFailures, hasMore: page.hasMore });
+    return { account: account.username ? `@${account.username}` : account.remoteAccountId, fetched: page.items.length, imported, updated, unchanged, failed, imageFailures, nextCursor: page.nextCursor, hasMore: page.hasMore };
+  }
+
   async disconnect(actor: AdminIdentity, connectionId: string) {
     const connection = await this.prisma.socialConnection.findUnique({ where: { id: connectionId }, select: { id: true, status: true } });
     if (!connection) throw new NotFoundException("Không tìm thấy kết nối Meta.");
@@ -236,7 +334,7 @@ export class SocialService {
       ...(search ? { OR: [{ title: { contains: search, mode: "insensitive" } }, { targets: { some: { caption: { contains: search, mode: "insensitive" } } } }, { sourceProduct: { is: { sku: { contains: search, mode: "insensitive" } } } }] } : {}),
       ...(cursor ? { AND: [{ OR: [{ updatedAt: { lt: cursor.updatedAt } }, { updatedAt: cursor.updatedAt, id: { lt: cursor.id } }] }] } : {}),
     };
-    const posts = await this.prisma.socialPost.findMany({ where, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, attempts: { orderBy: { startedAt: "desc" }, take: 5 } }, orderBy: { createdAt: "asc" } } }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: limit + 1 });
+    const posts = await this.prisma.socialPost.findMany({ where, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, importedMediaAssets: { include: { mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } } }, orderBy: { sortOrder: "asc" } }, attempts: { orderBy: { startedAt: "desc" }, take: 5 } }, orderBy: { createdAt: "asc" } } }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: limit + 1 });
     const hasMore = posts.length > limit;
     const items = posts.slice(0, limit);
     const last = items.at(-1);
@@ -258,12 +356,12 @@ export class SocialService {
       ] }, select: { postId: true }, distinct: ["postId"], take: 250,
     });
     if (!targets.length) return [];
-    const posts = await this.prisma.socialPost.findMany({ where: { id: { in: targets.map((target) => target.postId) } }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, attempts: { orderBy: { startedAt: "desc" }, take: 10 } }, orderBy: { createdAt: "asc" } } }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }] });
+    const posts = await this.prisma.socialPost.findMany({ where: { id: { in: targets.map((target) => target.postId) } }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, importedMediaAssets: { include: { mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } } }, orderBy: { sortOrder: "asc" } }, attempts: { orderBy: { startedAt: "desc" }, take: 10 } }, orderBy: { createdAt: "asc" } } }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }] });
     return posts.filter((post) => !statusInput || post.status === statusInput).map((post) => this.safePost(post));
   }
 
   async getPost(id: string) {
-    const post = await this.prisma.socialPost.findUnique({ where: { id }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, attempts: { orderBy: { startedAt: "desc" }, take: 20 }, reconciliations: { include: { admin: { select: { id: true, displayName: true, email: true } } }, orderBy: { createdAt: "desc" }, take: 20 } }, orderBy: { createdAt: "asc" } } } });
+    const post = await this.prisma.socialPost.findUnique({ where: { id }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, importedMediaAssets: { include: { mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } } }, orderBy: { sortOrder: "asc" } }, attempts: { orderBy: { startedAt: "desc" }, take: 20 }, reconciliations: { include: { admin: { select: { id: true, displayName: true, email: true } } }, orderBy: { createdAt: "desc" }, take: 20 } }, orderBy: { createdAt: "asc" } } } });
     if (!post) throw new NotFoundException("Không tìm thấy nội dung mạng xã hội.");
     const safe = this.safePost(post);
     let commerceCurrent: Record<string, unknown> | null = null;
@@ -281,7 +379,7 @@ export class SocialService {
       const product = productId ? await this.validateSourceProduct(tx, productId, variantId) : null;
       if (variantId && !productId) throw new BadRequestException("Chọn sản phẩm trước khi chọn biến thể.");
       const context = await this.validateTargets(tx, this.resolveProductLinks(input.targets, product));
-      const post = await tx.socialPost.create({ data: { title: input.title, createdByAdminId: actor.id, updatedByAdminId: actor.id, sourceProductId: productId, sourceProductVariantId: variantId, targets: { create: context.map((target) => ({ ...target })) } }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, attempts: true } } } });
+      const post = await tx.socialPost.create({ data: { title: input.title, createdByAdminId: actor.id, updatedByAdminId: actor.id, sourceProductId: productId, sourceProductVariantId: variantId, targets: { create: context.map((target) => ({ ...target })) } }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, importedMediaAssets: { include: { mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } } }, orderBy: { sortOrder: "asc" } }, attempts: true } } } });
       return post;
     });
     this.log("post.created", actor.id, created.id, { targets: created.targets.length, hasProduct: Boolean(created.sourceProductId) });
@@ -313,7 +411,7 @@ export class SocialService {
         if (old.attempts.length || old.reconciliations.length) await tx.socialPostTarget.update({ where: { id: old.id }, data: { status: "CANCELLED", approvedRevision: null, approvedPayloadHash: null, scheduledAt: null, nextAttemptAt: null, publishRequestedAt: null } });
         else await tx.socialPostTarget.delete({ where: { id: old.id } });
       }
-      return tx.socialPost.findUniqueOrThrow({ where: { id }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, attempts: true } } } });
+      return tx.socialPost.findUniqueOrThrow({ where: { id }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, importedMediaAssets: { include: { mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } } }, orderBy: { sortOrder: "asc" } }, attempts: true } } } });
     });
     this.log("post.updated", actor.id, id, { revision: updated.revision, targets: updated.targets.length });
     return this.safePost(updated);
@@ -344,7 +442,7 @@ export class SocialService {
         const updatedTarget = await tx.socialPostTarget.updateMany({ where: { id: target.id, status: { in: ["DRAFT", "FAILED"] } }, data: { status, approvedRevision: post.revision, approvedPayloadHash: socialPayloadHash({ accountId: target.accountId, platform: target.platform, caption: target.caption, linkUrl: target.linkUrl, linkSource: target.linkSource, mediaAssetId: target.mediaAssetId }), scheduledAt, publishRequestedAt: scheduledAt, nextAttemptAt: scheduledAt, lastErrorCode: null } });
         if (updatedTarget.count !== 1) throw new ConflictException("Một kênh vừa được cập nhật. Tải lại bản nháp.");
       }
-      return tx.socialPost.findUniqueOrThrow({ where: { id }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, attempts: true } } } });
+      return tx.socialPost.findUniqueOrThrow({ where: { id }, include: { sourceProduct: { select: { id: true, sku: true, name: true, slug: true } }, targets: { include: { account: { select: { id: true, platform: true, displayName: true, username: true, active: true } }, mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } }, importedMediaAssets: { include: { mediaAsset: { select: { id: true, filename: true, alt: true, isPrivate: true, storageProvider: true, objectKey: true, sourceKey: true } } }, orderBy: { sortOrder: "asc" } }, attempts: true } } } });
     });
     if (scheduledAt) await this.enqueueTargets(updated.targets, updated.revision);
     this.log("post.approved", actor.id, id, { revision: post.revision, scheduled: Boolean(scheduledAt), targetCount: post.targets.length });
@@ -596,8 +694,47 @@ export class SocialService {
     for (const target of targets) if (target.status === "SCHEDULED" && target.approvedRevision === revision) await this.queue.enqueue(target.id, revision, target.nextAttemptAt || new Date());
   }
 
+  private instagramImageCandidates(media: InstagramMedia) {
+    const children = media.media_type === "CAROUSEL_ALBUM" ? media.children?.data || [] : [];
+    const rows = children.length ? children : [media];
+    return rows.flatMap((row) => {
+      const url = row.media_type === "VIDEO" ? row.thumbnail_url : row.media_url || row.thumbnail_url;
+      return url ? [{ id: row.id, url }] : [];
+    });
+  }
+
+  private async downloadInstagramImage(source: string) {
+    let url: URL;
+    try { url = new URL(source); } catch { return null; }
+    const isMetaMediaHost = (hostname: string) => hostname === "fbcdn.net" || hostname.endsWith(".fbcdn.net") || hostname === "cdninstagram.com" || hostname.endsWith(".cdninstagram.com");
+    for (let redirects = 0; redirects <= 3; redirects++) {
+      if (url.protocol !== "https:" || !isMetaMediaHost(url.hostname) || url.username || url.password) return null;
+      const response = await fetch(url, { redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(20_000) });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("location");
+        if (!location || redirects === 3) return null;
+        url = new URL(location, url);
+        continue;
+      }
+      if (!response.ok) return null;
+      const mimeType = (response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+      const extension = mimeType === "image/jpeg" ? "jpg" : mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : null;
+      if (!extension) return null;
+      const contentLength = Number(response.headers.get("content-length") || 0);
+      if (contentLength > 20 * 1024 * 1024) return null;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!bytes.byteLength || bytes.byteLength > 20 * 1024 * 1024) return null;
+      return { mimeType, extension, bytes };
+    }
+    return null;
+  }
+
   private safePost<T extends { targets: Array<Record<string, any>> }>(post: T) {
-    return { ...post, targets: post.targets.map((target) => ({ ...target, previewUrl: target.mediaAsset ? this.media.publicDeliveryUrl({ ...target.mediaAsset, size: 0, data: null, createdAt: new Date(), updatedAt: new Date() } as never) : null, account: target.account ? { id: target.account.id, platform: target.account.platform, displayName: target.account.displayName, username: target.account.username, active: target.account.active } : undefined })) };
+    return { ...post, targets: post.targets.map((target) => {
+      const importedMediaAssets = Array.isArray(target.importedMediaAssets) ? target.importedMediaAssets.map((row: Record<string, any>) => ({ id: row.id, instagramMediaId: row.instagramMediaId, sortOrder: row.sortOrder, previewUrl: row.mediaAsset ? this.media.publicDeliveryUrl({ ...row.mediaAsset, size: 0, data: null, createdAt: new Date(), updatedAt: new Date() } as never) : null })) : [];
+      const previewUrl = target.mediaAsset ? this.media.publicDeliveryUrl({ ...target.mediaAsset, size: 0, data: null, createdAt: new Date(), updatedAt: new Date() } as never) : importedMediaAssets[0]?.previewUrl || null;
+      return { ...target, importedMediaAssets, previewUrl, account: target.account ? { id: target.account.id, platform: target.account.platform, displayName: target.account.displayName, username: target.account.username, active: target.account.active } : undefined };
+    }) };
   }
 
   private encryptionConfigured() {

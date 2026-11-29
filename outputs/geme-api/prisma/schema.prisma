@@ -1345,6 +1345,7 @@ model MediaAsset {
   alt             String?  @db.VarChar(240)
   productLinks    ProductMediaAsset[]
   socialPostTargets SocialPostTarget[]
+  socialImportedMediaAssets SocialImportedMediaAsset[]
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -1695,6 +1696,7 @@ model SocialPostTarget {
   post                  SocialPost         @relation(fields: [postId], references: [id], onDelete: Cascade)
   account               SocialAccount?     @relation(fields: [accountId], references: [id], onDelete: SetNull)
   mediaAsset            MediaAsset?        @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+  importedMediaAssets   SocialImportedMediaAsset[]
   reconciliationClaimedBy AdminUser?      @relation("SocialTargetReconciliationClaim", fields: [reconciliationClaimedByAdminId], references: [id], onDelete: SetNull)
   attempts              SocialPublishAttempt[]
   reconciliations       SocialTargetReconciliation[]
@@ -1704,6 +1706,21 @@ model SocialPostTarget {
   @@index([publishRequestedAt, status])
   @@index([reconciliationClaimedAt])
   @@map("social_post_targets")
+}
+
+model SocialImportedMediaAsset {
+  id               String           @id @default(uuid()) @db.Uuid
+  targetId         String           @map("target_id") @db.Uuid
+  mediaAssetId     String           @map("media_asset_id") @db.Uuid
+  sortOrder        Int              @default(0) @map("sort_order")
+  instagramMediaId String?          @map("instagram_media_id") @db.VarChar(140)
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  target           SocialPostTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  mediaAsset       MediaAsset       @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@unique([targetId, sortOrder])
+  @@unique([targetId, mediaAssetId])
+  @@map("social_imported_media_assets")
 }
 
 model SocialTargetReconciliation {

@@ -130,10 +130,11 @@
 .social-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 22px; border-bottom: 1px solid var(--social-line); }
 .social-toolbar h2 { margin-top: 5px; }
 .social-toolbar > div > p { margin: 5px 0 0; color: #7e8983; font-size: 17px; }
-.social-toolbar-controls { display: flex; align-items: center; gap: 9px; }
+.social-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .social-toolbar-controls input, .social-toolbar-controls select { width: 100%; min-width: 190px; min-height: 40px; padding: 8px 11px; border: 1px solid #dfe6e1; border-radius: 6px; color: #394b40; background: #fff; font-size: 17px; }
 .social-search-field { min-width: 230px; }
 .social-filter-field { min-width: 190px; }
+.social-sync-hint { margin: -4px 20px 12px; color: #758179; font-size: 14px; line-height: 1.5; }
 .social-toolbar-controls input::placeholder { color: #929d96; }
 .social-post-list { display: grid; }
 .social-post-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 17px 22px; border-bottom: 1px solid #edf1ee; }
@@ -150,6 +151,8 @@
 .status-partial { color: #8e5e22; background: #fff1dc; }
 .status-cancelled { color: #78827c; background: #f0f2f1; }
 .social-post-meta { display: flex; flex-wrap: wrap; gap: 5px 14px; margin: 7px 0 9px; color: #87928c; font-size: 16px; }
+.social-imported-media-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.social-imported-media-gallery img { width: 92px; height: 92px; border: 1px solid #e5ebe7; border-radius: 8px; object-fit: cover; background: #f4f6f4; }
 .social-result-row { display: grid; grid-template-columns: 28px minmax(110px, 145px) minmax(120px, 1fr) auto auto auto; align-items: center; gap: 9px; margin-top: 7px; color: #59675f; font-size: 16px; }
 .social-result-channel { overflow: hidden; color: #67746d; text-overflow: ellipsis; white-space: nowrap; }
 .social-result-caption { overflow: hidden; color: #758179; text-overflow: ellipsis; white-space: nowrap; }

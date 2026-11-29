@@ -22,6 +22,7 @@ export function socialInstagramConfig() {
 
 type InstagramReply<T> = T & { error?: { code?: number; error_subcode?: number; message?: string; type?: string; fbtrace_id?: string }; error_message?: string; error_type?: string };
 type UnifiedAccount = { id: string; username?: string };
+export type InstagramMedia = { id: string; caption?: string; media_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
 
 export class SocialInstagramClient {
   private readonly config = socialInstagramConfig();
@@ -94,6 +95,16 @@ export class SocialInstagramClient {
   async permalink(mediaId: string, token: string) {
     const result = await this.graphGet<{ permalink?: string }>(mediaId, token, { fields: "permalink" });
     return result.permalink || null;
+  }
+
+  async mediaPage(input: { instagramId: string; token: string; after?: string | null }) {
+    const result = await this.graphGet<{ data?: InstagramMedia[]; paging?: { cursors?: { after?: string }; next?: string } }>(`${encodeURIComponent(input.instagramId)}/media`, input.token, {
+      fields: "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,children{id,media_type,media_url,thumbnail_url}",
+      limit: "25",
+      ...(input.after ? { after: input.after } : {}),
+    });
+    const nextCursor = result.paging?.cursors?.after || null;
+    return { items: (result.data || []).filter((media) => typeof media.id === "string" && media.id.length > 0), nextCursor, hasMore: Boolean(result.paging?.next && nextCursor && nextCursor !== (input.after || null)) };
   }
 
   async reconcile(input: { instagramId: string; token: string; containerId: string | null; mediaId: string | null }) {

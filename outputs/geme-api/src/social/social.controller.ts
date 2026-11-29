@@ -21,6 +21,7 @@ export class SocialController {
   @Get("accounts") accounts() { return this.social.accounts(); }
   @Post("meta/authorize") @RequireAdminPermissions("social.connect") authorize(@Req() request: AdminRequest) { return this.social.startOAuth(request.adminIdentity); }
   @Post("instagram/authorize") @RequireAdminPermissions("social.connect") authorizeInstagram(@Req() request: AdminRequest) { return this.social.startInstagramOAuth(request.adminIdentity); }
+  @Post("instagram/sync") syncInstagram(@Req() request: AdminRequest, @Body() body: Record<string, unknown>) { return this.social.syncInstagramMedia(request.adminIdentity, body?.cursor); }
   @Post("threads/authorize") @RequireAdminPermissions("social.connect") authorizeThreads(@Req() request: AdminRequest) { return this.social.startThreadsOAuth(request.adminIdentity); }
   @Patch("accounts/selection") @RequireAdminPermissions("social.connect") selectAccounts(@Req() request: AdminRequest, @Body() body: Record<string, unknown>) { return this.social.selectAccounts(request.adminIdentity, body?.accountIds); }
   @Post("connections/:id/disconnect") @RequireAdminPermissions("social.connect") disconnect(@Req() request: AdminRequest, @Param("id", new ParseUUIDPipe()) id: string) { return this.social.disconnect(request.adminIdentity, id); }

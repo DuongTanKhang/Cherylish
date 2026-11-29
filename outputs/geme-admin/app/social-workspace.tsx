@@ -7,7 +7,7 @@ type Platform = "FACEBOOK_PAGE" | "INSTAGRAM" | "THREADS";
 type Account = { id: string; platform: Platform; remoteAccountId: string; displayName: string; username?: string | null; selected: boolean; connectionId: string; connectionName: string; connectionStatus: string; scopes?: string[]; missingScopes?: string[] };
 type Product = { id: string; sku: string; name: string; slug: string; productUrl: string; price: number; currentSalePrice: number; hasVariants: boolean; variants: Array<{ id: string; sku: string | null; label: string; price: number; currentSalePrice: number; stock: number }>; category: string | null; gemstone: string | null; material: string | null; images: Array<{ id: string; filename: string; alt?: string | null; mimeType: string; size: number; url: string }> };
 type DraftTarget = { accountId: string; platform: Platform; caption: string; linkUrl: string; linkSource: "NONE" | "PRODUCT" | "MANUAL"; mediaAssetId: string };
-type PostTarget = DraftTarget & { id?: string; status?: string; scheduledAt?: string | null; publishedAt?: string | null; previewUrl?: string | null; permalink?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null; lastErrorCode?: string | null; account?: { displayName?: string; active?: boolean } | null; attempts?: Array<{ id?: string; status: string; errorCode?: string | null; startedAt: string; finishedAt?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null }>; reconciliations?: Array<{ decision: string; source: string; resultCode?: string | null; notes?: string | null; evidenceReference?: string | null; publishedAtReported?: string | null; createdAt: string; admin?: { displayName: string; email: string } }> };
+type PostTarget = DraftTarget & { id?: string; status?: string; scheduledAt?: string | null; publishedAt?: string | null; previewUrl?: string | null; importedMediaAssets?: Array<{ id: string; instagramMediaId?: string | null; sortOrder: number; previewUrl?: string | null }>; permalink?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null; lastErrorCode?: string | null; account?: { displayName?: string; active?: boolean } | null; attempts?: Array<{ id?: string; status: string; errorCode?: string | null; startedAt: string; finishedAt?: string | null; remoteContainerId?: string | null; remoteMediaId?: string | null }>; reconciliations?: Array<{ decision: string; source: string; resultCode?: string | null; notes?: string | null; evidenceReference?: string | null; publishedAtReported?: string | null; createdAt: string; admin?: { displayName: string; email: string } }> };
 type SocialPost = { id: string; title: string; status: string; revision: number; approvedRevision?: number | null; approvedAt?: string | null; updatedAt: string; lastErrorCode?: string | null; createdAt: string; sourceProductId?: string | null; sourceProductVariantId?: string | null; sourceProduct?: { id: string; sku: string; name: string; slug: string } | null; approvedCommerceSnapshot?: { productSku: string; variantSku: string | null; currency: string; listedUnitPrice: number; saleUnitPrice: number; promotionValue: number } | null; commerceCurrent?: { productSku: string; variantSku: string | null; currency: string; listedUnitPrice: number; saleUnitPrice: number; promotionValue: number } | null; commerceChanged?: boolean; targets: PostTarget[] };
 type PostPage = { items: SocialPost[]; nextCursor: string | null; hasMore: boolean };
 type Status = { configured: boolean; metaConfigured: boolean; instagramConfigured: boolean; facebookConfigured: boolean; threadsConfigured: boolean; encryptionConfigured: boolean; permissionsRequired: string[]; accounts: Account[]; metrics: Partial<Record<"drafts" | "scheduled" | "published" | "partial" | "failed" | "unknown", number>> };
@@ -91,6 +91,10 @@ export default function SocialWorkspace() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [selecting, setSelecting] = useState<string[]>([]);
+  const [syncingInstagram, setSyncingInstagram] = useState(false);
+  const [instagramSyncCursor, setInstagramSyncCursor] = useState<string | null>(null);
+  const [instagramSyncHasMore, setInstagramSyncHasMore] = useState(false);
+  const instagramSyncRef = useRef<() => Promise<void>>(async () => {});
 
   const loadContent = useCallback(async (append = false) => {
     const sequence = append ? contentSequence.current : ++contentSequence.current;
@@ -111,6 +115,25 @@ export default function SocialWorkspace() {
       if (sequence === contentSequence.current) setContentError(caught instanceof Error ? caught.message : "Không tải được danh sách nội dung.");
     } finally { if (sequence === contentSequence.current) setContentLoading(false); }
   }, [postFilter, search]);
+
+  const syncInstagram = useCallback(async (cursor: string | null = null, silent = false) => {
+    if (!status?.accounts.some((account) => account.platform === "INSTAGRAM" && account.selected)) {
+      if (!silent) setError("Chọn một tài khoản Instagram trong mục Tài khoản trước khi đồng bộ.");
+      return;
+    }
+    setSyncingInstagram(true);
+    setError("");
+    try {
+      const result = await request<{ account: string; fetched: number; imported: number; updated: number; unchanged: number; failed: number; imageFailures: number; nextCursor: string | null; hasMore: boolean }>("/instagram/sync", "POST", { cursor });
+      setInstagramSyncCursor(result.nextCursor);
+      setInstagramSyncHasMore(result.hasMore);
+      await loadContent(false);
+      if (!silent) setNotice(`Instagram ${result.account}: nhập ${result.imported} bài mới, cập nhật ${result.updated}, đã có ${result.unchanged}.${result.imageFailures ? ` Không lưu được ${result.imageFailures} ảnh.` : ""}${result.failed ? ` Lỗi lưu ${result.failed} bài; xem log máy chủ.` : ""}`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Không đồng bộ được bài đăng Instagram.");
+    } finally { setSyncingInstagram(false); }
+  }, [loadContent, status]);
+  instagramSyncRef.current = () => syncInstagram(null, true);
 
   const loadCalendar = useCallback(async () => {
     const sequence = ++calendarSequence.current;
@@ -183,6 +206,13 @@ export default function SocialWorkspace() {
     const timer = window.setInterval(() => { void refresh(); if (tab === "content" && !composer) void loadContent(false); else if (tab === "calendar") void loadCalendar(); }, 15_000);
     return () => window.clearInterval(timer);
   }, [tab, composer, loadContent, loadCalendar, refresh]);
+  const socialStatusReady = Boolean(status);
+  useEffect(() => {
+    if (tab !== "content" || composer || !socialStatusReady) return;
+    void instagramSyncRef.current();
+    const timer = window.setInterval(() => void instagramSyncRef.current(), 5 * 60_000);
+    return () => window.clearInterval(timer);
+  }, [tab, composer, socialStatusReady]);
   useEffect(() => {
     if (tab !== "content" || composer) return;
     const timer = window.setTimeout(() => void loadContent(false), search ? 300 : 0);
@@ -420,7 +450,7 @@ export default function SocialWorkspace() {
       <div className="social-permission-note"><strong>Quyền theo nguồn</strong><span>Instagram: {status.permissionsRequired.filter((scope) => scope.startsWith("instagram_")).join(" · ")}<br/>Facebook: {status.permissionsRequired.filter((scope) => scope.startsWith("pages_")).join(" · ")}<br/>Threads: {status.permissionsRequired.filter((scope) => scope.startsWith("threads_")).join(" · ")}</span><small>Instagram Unified Login không cần Facebook Page, nhưng tài khoản cần được thêm vào Business Portfolio đã cấu hình quyền. Facebook Page và Threads dùng OAuth/token riêng.</small></div>
     </div> : <ResourcePanel state={loadState.status} error={loadErrors.status} onRetry={refresh} title="Tài khoản Meta"/>)}
 
-    {tab === "content" && !composer && <section className="social-panel social-content-panel"><div className="social-toolbar"><div><span className="social-eyebrow">CONTENT LIBRARY</span><h2>Quản lý nội dung</h2></div><div className="social-toolbar-controls"><label className="social-search-field"><span className="sr-only">Tìm nội dung</span><input type="search" aria-label="Tìm nội dung" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm tiêu đề hoặc nội dung…"/></label><label className="social-filter-field"><span className="sr-only">Lọc trạng thái</span><select aria-label="Lọc trạng thái" value={postFilter} onChange={(event) => setPostFilter(event.target.value)}><option value="">Tất cả trạng thái</option>{Object.entries(statusName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div></div><PostList posts={visiblePosts} loading={contentLoading} error={contentError} onRetry={() => loadContent(false)} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText={search || postFilter ? "Không có nội dung khớp điều kiện lọc." : "Chưa có nội dung. Tạo bản nháp để chuẩn bị bài đăng đầu tiên."}/>{hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void loadContent(true)} disabled={contentLoading}>{contentLoading ? "Đang tải…" : "Tải thêm nội dung"}</button></div>}</section>}
+    {tab === "content" && !composer && <section className="social-panel social-content-panel"><div className="social-toolbar"><div><span className="social-eyebrow">CONTENT LIBRARY</span><h2>Quản lý nội dung</h2></div><div className="social-toolbar-controls"><button type="button" className="social-button social-button-light" onClick={() => void syncInstagram(null)} disabled={syncingInstagram || !status?.accounts.some((account) => account.platform === "INSTAGRAM" && account.selected)}>{syncingInstagram ? "Đang đồng bộ…" : "Đồng bộ Instagram"}</button>{instagramSyncHasMore && <button type="button" className="social-button social-button-light" onClick={() => void syncInstagram(instagramSyncCursor)} disabled={syncingInstagram}>{syncingInstagram ? "Đang đồng bộ…" : "Tải bài cũ hơn"}</button>}<label className="social-search-field"><span className="sr-only">Tìm nội dung</span><input type="search" aria-label="Tìm nội dung" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm tiêu đề hoặc nội dung…"/></label><label className="social-filter-field"><span className="sr-only">Lọc trạng thái</span><select aria-label="Lọc trạng thái" value={postFilter} onChange={(event) => setPostFilter(event.target.value)}><option value="">Tất cả trạng thái</option>{Object.entries(statusName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div></div><p className="social-sync-hint">Bài mới trên Instagram được cập nhật mỗi 5 phút khi thư viện đang mở. Bấm “Tải bài cũ hơn” để nhập tiếp lịch sử.</p><PostList posts={visiblePosts} loading={contentLoading} error={contentError} onRetry={() => loadContent(false)} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText={search || postFilter ? "Không có nội dung khớp điều kiện lọc." : "Chưa có nội dung. Tạo bản nháp để chuẩn bị bài đăng đầu tiên."}/>{hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void loadContent(true)} disabled={contentLoading}>{contentLoading ? "Đang tải…" : "Tải thêm nội dung"}</button></div>}</section>}
 
     {tab === "calendar" && <section className="social-panel social-calendar"><div className="social-toolbar"><div><span className="social-eyebrow">SCHEDULE · ASIA/HO_CHI_MINH</span><h2>Lịch đăng và kết quả</h2><p>Thời gian hiển thị theo giờ Việt Nam (GMT+7). Bài lên lịch dùng giờ đích; bài đã đăng dùng thời điểm Meta xác nhận.</p></div><div className="social-calendar-controls"><label className="social-filter-field"><span>Tháng</span><input type="month" value={calendarMonth} onChange={(event) => setCalendarMonth(event.target.value)}/></label><label className="social-filter-field"><span>Trạng thái</span><select value={calendarFilter} onChange={(event) => setCalendarFilter(event.target.value)}><option value="">Tất cả</option>{Object.entries(statusName).filter(([value]) => ["SCHEDULED", "PUBLISHING", "PUBLISHED", "PARTIAL", "FAILED", "UNKNOWN"].includes(value)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button type="button" className="social-button social-button-light" onClick={() => setTab("content")}>Mở thư viện nội dung</button></div></div><PostList posts={calendarPosts} loading={calendarLoading} error={calendarError} onRetry={loadCalendar} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText="Không có lịch đăng hoặc kết quả trong tháng này."/></section>}
     {tab === "content" && composer && <section className="social-composer-layout">
@@ -504,6 +534,7 @@ function PostList({ posts, loading, error, onRetry, onEdit, onAction, onDetails,
             {target.permalink && <a href={target.permalink} target="_blank" rel="noreferrer">Mở bài ↗</a>}
             {target.lastErrorCode && <details className="social-error-code"><summary>{target.lastErrorCode === "SOCIAL_PRICE_CHANGED_AFTER_APPROVAL" ? "Giá/khuyến mãi đổi sau khi duyệt" : target.lastErrorCode === "SOCIAL_PRICE_REVIEW_REQUIRED" ? "Cần rà soát giá trước khi đăng" : target.lastErrorCode === "META_CONNECTION_INACTIVE" ? "Tài khoản Meta cần kết nối lại" : target.lastErrorCode === "WORKER_INTERRUPTED_UNKNOWN_OUTCOME" ? "Kết quả gửi chưa xác định" : "Cần kiểm tra trạng thái kênh"}</summary><code>{target.lastErrorCode}</code></details>}
           </div>; })}
+          {post.targets.flatMap((target) => target.importedMediaAssets || []).filter((asset) => asset.previewUrl).length > 0 && <div className="social-imported-media-gallery" aria-label="Ảnh đã đồng bộ từ Instagram">{post.targets.flatMap((target) => target.importedMediaAssets || []).filter((asset) => asset.previewUrl).map((asset) => <img key={asset.id} src={asset.previewUrl!} alt="Ảnh đã đồng bộ từ Instagram" loading="lazy"/>)}</div>}
           {hasUnknownTarget && <div className="social-reconcile-note">Meta chưa xác nhận kết quả của ít nhất một kênh. Hãy đối soát trong Meta trước khi thao tác lại để tránh đăng trùng.</div>}
         </div>
         <div className="social-post-actions">
