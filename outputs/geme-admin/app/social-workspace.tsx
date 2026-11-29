@@ -541,6 +541,25 @@ function ResourcePanel({ state, error, onRetry, title }: { state: ResourceState;
 }
 
 function InstagramMediaLibrary({ items, loading, error, hasMore, canDelete, canManageComments, connected, onRefresh, onLoadMore, onDelete, onUpdateComments, busy }: { items: InstagramMedia[]; loading: boolean; error: string; hasMore: boolean; canDelete: boolean; canManageComments: boolean; connected: boolean; onRefresh: () => Promise<void>; onLoadMore: () => Promise<void>; onDelete: (mediaId: string) => Promise<void>; onUpdateComments: (mediaId: string, enabled: boolean) => Promise<void>; busy: boolean }) {
+  const [activeSlides, setActiveSlides] = useState<Record<string, number>>({});
+  const [lightbox, setLightbox] = useState<{ images: string[]; index: number } | null>(null);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setLightbox(null);
+      if (event.key === "ArrowLeft") setLightbox((current) => current ? { ...current, index: (current.index - 1 + current.images.length) % current.images.length } : current);
+      if (event.key === "ArrowRight") setLightbox((current) => current ? { ...current, index: (current.index + 1) % current.images.length } : current);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [lightbox]);
+
   if (!connected) return <div className="social-ig-library-empty">Chọn tài khoản Instagram đã kết nối trong mục Tài khoản để đọc bài đăng trực tiếp.</div>;
   return <section className="social-instagram-library" aria-labelledby="instagram-live-heading">
     <div className="social-instagram-library-heading"><div><span className="social-eyebrow">LIVE FROM INSTAGRAM</span><h3 id="instagram-live-heading">Bài đăng trên Instagram</h3><p>Ảnh được tải từ liên kết Meta và không được lưu thành bản sao trong Cherylish.</p></div><button type="button" className="social-button social-button-light" onClick={() => void onRefresh()} disabled={loading}>{loading ? "Đang tải…" : "Làm mới"}</button></div>
@@ -550,12 +569,32 @@ function InstagramMediaLibrary({ items, loading, error, hasMore, canDelete, canM
     {items.length > 0 && <div className="social-ig-grid">{items.map((media) => {
       const children = media.media_type === "CAROUSEL_ALBUM" ? media.children?.data || [] : [media];
       const images = children.map((child) => child.media_type === "VIDEO" ? child.thumbnail_url : child.media_url || child.thumbnail_url).filter((url): url is string => Boolean(url));
+      const activeIndex = Math.min(activeSlides[media.id] || 0, Math.max(0, images.length - 1));
+      const changeSlide = (delta: number) => setActiveSlides((current) => ({ ...current, [media.id]: (activeIndex + delta + images.length) % images.length }));
       return <article className="social-ig-card" key={media.id}>
-        {images.length > 0 && <div className="social-ig-images">{images.slice(0, 4).map((url, index) => <img key={`${media.id}-${index}`} src={url} alt={`Ảnh ${index + 1} trong bài Instagram`} loading="lazy"/>)}{images.length > 4 && <span>+{images.length - 4}</span>}</div>}
+        {images.length > 0 && <div className="social-ig-images">
+          <button type="button" className="social-ig-image-open" onClick={() => setLightbox({ images, index: activeIndex })} aria-label={`Phóng to ảnh ${activeIndex + 1} trong bài Instagram`}>
+            <img src={images[activeIndex]} alt={`Ảnh ${activeIndex + 1} trong bài Instagram`} loading="lazy"/>
+          </button>
+          {images.length > 1 && <>
+            <button type="button" className="social-ig-slide-arrow previous" onClick={() => changeSlide(-1)} aria-label="Xem ảnh trước">‹</button>
+            <button type="button" className="social-ig-slide-arrow next" onClick={() => changeSlide(1)} aria-label="Xem ảnh tiếp theo">›</button>
+            <span className="social-ig-slide-count">{activeIndex + 1} / {images.length}</span>
+          </>}
+        </div>}
         <div className="social-ig-card-body"><div className="social-ig-card-meta"><span>{media.media_type === "CAROUSEL_ALBUM" ? `Album · ${children.length} mục` : media.media_type === "VIDEO" ? "Video/Reel" : "Ảnh"}</span><time>{formatDate(media.timestamp)}</time></div><p>{media.caption || "Không có caption"}</p><div className="social-ig-card-actions">{media.permalink && <a href={media.permalink} target="_blank" rel="noreferrer">Mở trên Instagram ↗</a>}{canManageComments && typeof media.is_comment_enabled === "boolean" ? <button type="button" className="social-text-button" disabled={busy} onClick={() => void onUpdateComments(media.id, !media.is_comment_enabled)}>{media.is_comment_enabled ? "Tắt bình luận" : "Bật bình luận"}</button> : !canManageComments ? <small>Đổi bình luận cần quyền instagram_manage_comments.</small> : <small>Meta chưa trả trạng thái bình luận cho bài này.</small>}{canDelete ? <button type="button" className="social-text-button danger" disabled={busy} onClick={() => void onDelete(media.id)}>Xóa bài</button> : <small>Xóa cần quyền instagram_manage_contents.</small>}</div></div>
       </article>;
     })}</div>}
     {hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void onLoadMore()} disabled={loading}>{loading ? "Đang tải…" : "Tải bài cũ hơn"}</button></div>}
+    {lightbox && <div className="social-ig-lightbox" role="dialog" aria-modal="true" aria-label="Xem ảnh Instagram phóng to" onClick={(event) => { if (event.target === event.currentTarget) setLightbox(null); }}>
+      <button type="button" className="social-ig-lightbox-close" autoFocus onClick={() => setLightbox(null)} aria-label="Đóng ảnh phóng to">×</button>
+      {lightbox.images.length > 1 && <button type="button" className="social-ig-lightbox-arrow previous" onClick={() => setLightbox((current) => current ? { ...current, index: (current.index - 1 + current.images.length) % current.images.length } : current)} aria-label="Xem ảnh trước">‹</button>}
+      <img src={lightbox.images[lightbox.index]} alt={`Ảnh Instagram ${lightbox.index + 1} trên ${lightbox.images.length}`}/>
+      {lightbox.images.length > 1 && <>
+        <button type="button" className="social-ig-lightbox-arrow next" onClick={() => setLightbox((current) => current ? { ...current, index: (current.index + 1) % current.images.length } : current)} aria-label="Xem ảnh tiếp theo">›</button>
+        <span className="social-ig-lightbox-count">{lightbox.index + 1} / {lightbox.images.length}</span>
+      </>}
+    </div>}
   </section>;
 }
 
