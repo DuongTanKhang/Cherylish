@@ -115,7 +115,7 @@ export class SocialService {
     if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Instagram OAuth.");
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.instagram.completeOAuth(code);
-    const remoteKey = `instagram-business:${result.businessId}`;
+    const remoteKey = `instagram-user:${result.userId}`;
     const tokenCiphertext = encryptMetaToken(result.token);
     const connection = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.socialConnection.findFirst({ where: { metaUserId: remoteKey } });
