@@ -22,9 +22,25 @@ export class SocialController {
   @Post("meta/authorize") @RequireAdminPermissions("social.connect") authorize(@Req() request: AdminRequest) { return this.social.startOAuth(request.adminIdentity); }
   @Post("instagram/authorize") @RequireAdminPermissions("social.connect") authorizeInstagram(@Req() request: AdminRequest) { return this.social.startInstagramOAuth(request.adminIdentity); }
   @Get("instagram/media") instagramMedia(@Req() request: AdminRequest, @Query("cursor") cursor?: string) { return this.social.instagramMediaPage(request.adminIdentity, cursor); }
+  @Get("instagram/conversations") instagramConversations(@Req() request: AdminRequest, @Query("cursor") cursor?: string) { return this.social.instagramConversationsPage(request.adminIdentity, cursor); }
+  @Get("instagram/conversations/:conversationId") instagramConversation(@Req() request: AdminRequest, @Param("conversationId") conversationId: string) { return this.social.instagramConversationDetails(request.adminIdentity, conversationId); }
+  @Post("instagram/conversations/:conversationId/replies") @RequireAdminPermissions("social.publish") replyToInstagramConversation(@Req() request: AdminRequest, @Param("conversationId") conversationId: string, @Body() body: Record<string, unknown>) { return this.social.replyToInstagramConversation(request.adminIdentity, conversationId, body?.message); }
+  @Get("instagram/media/:mediaId/comments") instagramComments(@Req() request: AdminRequest, @Param("mediaId") mediaId: string, @Query("cursor") cursor?: string) { return this.social.instagramCommentsPage(request.adminIdentity, mediaId, cursor); }
+  @Post("instagram/comments/:commentId/replies") @RequireAdminPermissions("social.publish") replyToInstagramComment(@Req() request: AdminRequest, @Param("commentId") commentId: string, @Body() body: Record<string, unknown>) { return this.social.replyToInstagramComment(request.adminIdentity, commentId, body?.message); }
+  @Patch("instagram/comments/:commentId/visibility") @RequireAdminPermissions("social.publish") setInstagramCommentVisibility(@Req() request: AdminRequest, @Param("commentId") commentId: string, @Body() body: Record<string, unknown>) { return this.social.setInstagramCommentVisibility(request.adminIdentity, commentId, body?.hidden); }
+  @Delete("instagram/comments/:commentId") @RequireAdminPermissions("social.publish") deleteInstagramComment(@Req() request: AdminRequest, @Param("commentId") commentId: string) { return this.social.deleteInstagramComment(request.adminIdentity, commentId); }
   @Delete("instagram/media/:mediaId") @RequireAdminPermissions("social.publish") deleteInstagramMedia(@Req() request: AdminRequest, @Param("mediaId") mediaId: string) { return this.social.deleteInstagramMedia(request.adminIdentity, mediaId); }
   @Patch("instagram/media/:mediaId/comments") @RequireAdminPermissions("social.publish") updateInstagramComments(@Req() request: AdminRequest, @Param("mediaId") mediaId: string, @Body() body: Record<string, unknown>) { return this.social.updateInstagramComments(request.adminIdentity, mediaId, body?.enabled); }
   @Post("threads/authorize") @RequireAdminPermissions("social.connect") authorizeThreads(@Req() request: AdminRequest) { return this.social.startThreadsOAuth(request.adminIdentity); }
+  @Get("threads/media") threadsMedia(@Req() request: AdminRequest, @Query("cursor") cursor?: string) { return this.social.threadsMediaPage(request.adminIdentity, cursor); }
+  @Get("threads/mentions") threadsMentions(@Req() request: AdminRequest, @Query("cursor") cursor?: string) { return this.social.threadsMentionsPage(request.adminIdentity, cursor); }
+  @Get("threads/insights") threadsInsights(@Req() request: AdminRequest, @Query("days") days?: string) { return this.social.threadsMarketingInsights(request.adminIdentity, days); }
+  @Get("threads/search") searchThreads(@Req() request: AdminRequest, @Query("q") query?: string, @Query("cursor") cursor?: string) { return this.social.searchThreadsPosts(request.adminIdentity, query, cursor); }
+  @Get("threads/profile") discoverThreadsProfile(@Req() request: AdminRequest, @Query("username") username?: string) { return this.social.discoverThreadsProfile(request.adminIdentity, username); }
+  @Get("threads/media/:mediaId/replies") threadsReplies(@Req() request: AdminRequest, @Param("mediaId") mediaId: string, @Query("cursor") cursor?: string) { return this.social.threadsRepliesPage(request.adminIdentity, mediaId, cursor); }
+  @Post("threads/media/:mediaId/replies") @RequireAdminPermissions("social.publish") replyToThreadsMedia(@Req() request: AdminRequest, @Param("mediaId") mediaId: string, @Body() body: Record<string, unknown>) { return this.social.replyToThreadsMedia(request.adminIdentity, mediaId, body?.text); }
+  @Patch("threads/replies/:replyId/visibility") @RequireAdminPermissions("social.publish") setThreadsReplyVisibility(@Req() request: AdminRequest, @Param("replyId") replyId: string, @Body() body: Record<string, unknown>) { return this.social.setThreadsReplyVisibility(request.adminIdentity, replyId, body?.hidden); }
+  @Delete("threads/media/:mediaId") @RequireAdminPermissions("social.publish") deleteThreadsMedia(@Req() request: AdminRequest, @Param("mediaId") mediaId: string) { return this.social.deleteThreadsMedia(request.adminIdentity, mediaId); }
   @Patch("accounts/selection") @RequireAdminPermissions("social.connect") selectAccounts(@Req() request: AdminRequest, @Body() body: Record<string, unknown>) { return this.social.selectAccounts(request.adminIdentity, body?.accountIds); }
   @Post("connections/:id/disconnect") @RequireAdminPermissions("social.connect") disconnect(@Req() request: AdminRequest, @Param("id", new ParseUUIDPipe()) id: string) { return this.social.disconnect(request.adminIdentity, id); }
   @Get("products") products(@Query("search") search?: string) { return this.social.products(search); }
@@ -51,6 +67,16 @@ export class InstagramMarketingController {
   @Get("insights")
   @RequireAdminPermissions("marketing.read")
   insights(@Req() request: AdminRequest, @Query("days") days?: string) { return this.social.instagramMarketingInsights(request.adminIdentity, days); }
+}
+
+@Controller("admin/marketing/threads")
+@UseGuards(AdminAuthGuard)
+export class ThreadsMarketingController {
+  constructor(private readonly social: SocialService) {}
+
+  @Get("insights")
+  @RequireAdminPermissions("marketing.read")
+  insights(@Req() request: AdminRequest, @Query("days") days?: string) { return this.social.threadsMarketingInsights(request.adminIdentity, days); }
 }
 
 @Controller("social/instagram")

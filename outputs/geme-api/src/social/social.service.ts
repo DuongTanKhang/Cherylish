@@ -5,13 +5,12 @@ import type { AdminIdentity } from "../admin-auth/admin-auth.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { MediaAssetsService } from "../media/media-assets.service.js";
 import { SocialPublishQueue } from "./social.queue.js";
-import { aggregateSocialStatus, approvedSnapshotHash, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
+import { aggregateSocialStatus, approvedSnapshotHash, boundedText, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, facebookScopes, MetaRequestError, SocialMetaClient, socialMetaConfig } from "./social-meta.client.js";
-import { instagramCommentScope, instagramDeleteScope, instagramInsightsScope, instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
-import { SocialThreadsClient, socialThreadsConfig } from "./social-threads.client.js";
+import { instagramCommentScope, instagramDeleteScope, instagramInsightsScope, instagramMessageScope, instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
+import { SocialThreadsClient, socialThreadsConfig, threadsScope, threadsScopes } from "./social-threads.client.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
-const threadsScopes = ["threads_basic", "threads_content_publish"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 @Injectable()
@@ -236,6 +235,54 @@ export class SocialService {
     return { account: account.username ? `@${account.username}` : account.remoteAccountId, items: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore, canDelete: account.connection.scopes.includes(instagramDeleteScope), canManageComments: account.connection.scopes.includes(instagramCommentScope) };
   }
 
+  async instagramConversationsPage(actor: AdminIdentity, cursorInput: unknown) {
+    const cursor = typeof cursorInput === "string" && cursorInput.length <= 500 ? cursorInput : null;
+    if (cursorInput != null && !cursor) throw new BadRequestException("Con trỏ hội thoại Instagram không hợp lệ. Hãy tải lại danh sách.");
+    const account = await this.selectedInstagramMessagingAccount();
+    try {
+      const page = await this.instagram.conversationsPage(account.remoteAccountId, account.token, cursor);
+      this.log("instagram.conversations_viewed", actor.id, account.id, { count: page.items.length, hasMore: page.hasMore });
+      return { account: account.username ? `@${account.username}` : account.remoteAccountId, ...page };
+    } catch (error) { this.instagramMessagingFailure(error, "đọc hội thoại Instagram"); }
+  }
+
+  async instagramConversationDetails(actor: AdminIdentity, conversationIdInput: unknown) {
+    const conversationId = typeof conversationIdInput === "string" ? conversationIdInput.trim() : "";
+    if (!/^\d{1,40}$/.test(conversationId)) throw new BadRequestException("Mã hội thoại Instagram không hợp lệ.");
+    const account = await this.selectedInstagramMessagingAccount();
+    try {
+      const conversation = await this.readInstagramConversation(conversationId, account.remoteAccountId, account.token);
+      this.log("instagram.conversation_viewed", actor.id, account.id, { conversationId, messageCount: conversation.messages.data.length });
+      return {
+        id: conversation.id,
+        updated_time: conversation.updated_time,
+        messages: conversation.messages,
+        customer: conversation.customer,
+        replyAllowed: conversation.replyAllowed,
+        replyWindowExpiresAt: conversation.replyWindowExpiresAt,
+      };
+    } catch (error) { this.instagramMessagingFailure(error, "đọc tin nhắn Instagram"); }
+  }
+
+  async replyToInstagramConversation(actor: AdminIdentity, conversationIdInput: unknown, messageInput: unknown) {
+    const conversationId = typeof conversationIdInput === "string" ? conversationIdInput.trim() : "";
+    if (!/^\d{1,40}$/.test(conversationId)) throw new BadRequestException("Mã hội thoại Instagram không hợp lệ.");
+    const message = boundedText(messageInput, "Tin nhắn", 1000, true);
+    if (Buffer.byteLength(message, "utf8") > 1000) throw new BadRequestException("Tin nhắn Instagram tối đa 1000 byte UTF-8.");
+    const account = await this.selectedInstagramMessagingAccount();
+    try {
+      const conversation = await this.readInstagramConversation(conversationId, account.remoteAccountId, account.token);
+      if (!conversation.replyAllowed || !conversation.latestInbound?.from?.id) throw new ConflictException("Không thể trả lời: khách chưa nhắn trong 24 giờ gần nhất hoặc Meta không trả thời điểm gửi. Chỉ có thể trả lời hội thoại do khách bắt đầu trong thời hạn Meta cho phép.");
+      const result = await this.instagram.sendDirectMessage(account.remoteAccountId, account.token, conversation.latestInbound.from.id, message);
+      if (!result.message_id) throw new MetaRequestError("INSTAGRAM_MESSAGE_REPLY_RESPONSE_INVALID", false);
+      this.log("instagram.message_replied", actor.id, account.id, { conversationId, messageId: result.message_id });
+      return { conversationId, messageId: result.message_id, sent: true };
+    } catch (error) {
+      if (error instanceof ConflictException) throw error;
+      this.instagramMessagingFailure(error, "gửi tin nhắn Instagram");
+    }
+  }
+
   async instagramMarketingInsights(actor: AdminIdentity, daysInput: unknown) {
     const days = typeof daysInput === "string" ? Number(daysInput) : daysInput;
     if (![7, 30, 90].includes(days as number)) throw new BadRequestException("Khoảng thời gian Instagram phải là 7, 30 hoặc 90 ngày.");
@@ -382,6 +429,245 @@ export class SocialService {
     }
     this.log("instagram.media_comments_updated", actor.id, account.id, { mediaId, enabled: enabledInput });
     return { mediaId, isCommentEnabled: enabledInput };
+  }
+
+  async instagramCommentsPage(actor: AdminIdentity, mediaIdInput: unknown, cursorInput: unknown) {
+    const mediaId = typeof mediaIdInput === "string" ? mediaIdInput.trim() : "";
+    const cursor = typeof cursorInput === "string" && cursorInput.length <= 500 ? cursorInput : null;
+    if (!/^\d{1,40}$/.test(mediaId)) throw new BadRequestException("Mã bài đăng Instagram không hợp lệ.");
+    if (cursorInput != null && !cursor) throw new BadRequestException("Con trỏ bình luận Instagram không hợp lệ.");
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, remoteAccountId: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    try {
+      const page = await this.instagram.commentsPage(mediaId, decryptMetaToken(account.accessTokenCiphertext), cursor);
+      this.log("instagram.comments_viewed", actor.id, account.id, { mediaId, count: page.items.length, hasMore: page.hasMore });
+      return { mediaId, ...page };
+    } catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_COMMENTS_FETCH_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.comments_fetch_failed", adminId: actor.id, accountId: account.id, mediaId, code }));
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
+      throw new ServiceUnavailableException(`Không tải được bình luận Instagram (${code}). Kiểm tra quyền và quyền sở hữu bài viết.`);
+    }
+  }
+
+  async replyToInstagramComment(actor: AdminIdentity, commentIdInput: unknown, messageInput: unknown) {
+    const commentId = typeof commentIdInput === "string" ? commentIdInput.trim() : "";
+    if (!/^\d{1,40}$/.test(commentId)) throw new BadRequestException("Mã bình luận Instagram không hợp lệ.");
+    const message = boundedText(messageInput, "Nội dung trả lời", 2200, true);
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    try {
+      const result = await this.instagram.replyToComment(commentId, decryptMetaToken(account.accessTokenCiphertext), message);
+      if (!result.id) throw new MetaRequestError("INSTAGRAM_COMMENT_REPLY_RESPONSE_INVALID", false);
+      this.log("instagram.comment_replied", actor.id, account.id, { commentId, replyId: result.id });
+      return { id: result.id, commentId };
+    } catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_COMMENT_REPLY_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.comment_reply_failed", adminId: actor.id, accountId: account.id, commentId, code }));
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
+      throw new ServiceUnavailableException(`Instagram không gửi được phản hồi bình luận (${code}).`);
+    }
+  }
+
+  async setInstagramCommentVisibility(actor: AdminIdentity, commentIdInput: unknown, hiddenInput: unknown) {
+    const commentId = typeof commentIdInput === "string" ? commentIdInput.trim() : "";
+    if (!/^\d{1,40}$/.test(commentId)) throw new BadRequestException("Mã bình luận Instagram không hợp lệ.");
+    if (typeof hiddenInput !== "boolean") throw new BadRequestException("Trạng thái ẩn bình luận phải là true hoặc false.");
+    const account = await this.prisma.socialAccount.findFirst({ where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } }, select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } } });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    try {
+      const result = await this.instagram.setCommentHidden(commentId, decryptMetaToken(account.accessTokenCiphertext), hiddenInput);
+      if (result.success !== true) throw new MetaRequestError("INSTAGRAM_COMMENT_VISIBILITY_RESPONSE_INVALID", false);
+      this.log("instagram.comment_visibility_changed", actor.id, account.id, { commentId, hidden: hiddenInput });
+      return { commentId, hidden: hiddenInput };
+    } catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_COMMENT_VISIBILITY_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.comment_visibility_failed", adminId: actor.id, accountId: account.id, commentId, code }));
+      throw new ServiceUnavailableException(`Instagram không thể ${hiddenInput ? "ẩn" : "hiện lại"} bình luận (${code}).`);
+    }
+  }
+
+  async deleteInstagramComment(actor: AdminIdentity, commentIdInput: unknown) {
+    const commentId = typeof commentIdInput === "string" ? commentIdInput.trim() : "";
+    if (!/^\d{1,40}$/.test(commentId)) throw new BadRequestException("Mã bình luận Instagram không hợp lệ.");
+    const account = await this.prisma.socialAccount.findFirst({ where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } }, select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } } });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    try {
+      const result = await this.instagram.deleteComment(commentId, decryptMetaToken(account.accessTokenCiphertext));
+      if (result.success !== true) throw new MetaRequestError("INSTAGRAM_COMMENT_DELETE_RESPONSE_INVALID", false);
+      this.log("instagram.comment_deleted", actor.id, account.id, { commentId });
+      return { deleted: true, commentId };
+    } catch (error) {
+      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_COMMENT_DELETE_FAILED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.comment_delete_failed", adminId: actor.id, accountId: account.id, commentId, code }));
+      throw new ServiceUnavailableException(`Instagram không thể xóa bình luận (${code}).`);
+    }
+  }
+
+  async threadsMediaPage(actor: AdminIdentity, cursorInput: unknown) {
+    const cursor = this.threadsCursor(cursorInput);
+    const account = await this.selectedThreadsAccount();
+    this.requireThreadsScopes(account.scopes, [threadsScope.basic]);
+    try {
+      const page = await this.threads.mediaPage({ token: account.token, after: cursor });
+      this.log("threads.media_viewed", actor.id, account.id, { fetched: page.items.length, hasMore: page.hasMore });
+      return { account: account.username ? `@${account.username}` : account.remoteAccountId, ...page, canDelete: account.scopes.includes(threadsScope.delete), canReadReplies: account.scopes.includes(threadsScope.readReplies) || account.scopes.includes(threadsScope.manageReplies), canManageReplies: account.scopes.includes(threadsScope.manageReplies) };
+    } catch (error) { this.threadsFailure(error, "đọc bài đăng Threads"); }
+  }
+
+  async threadsMentionsPage(actor: AdminIdentity, cursorInput: unknown) {
+    const cursor = this.threadsCursor(cursorInput);
+    const account = await this.selectedThreadsAccount();
+    this.requireThreadsScopes(account.scopes, [threadsScope.mentions]);
+    try {
+      const page = await this.threads.mentionsPage({ token: account.token, after: cursor });
+      this.log("threads.mentions_viewed", actor.id, account.id, { fetched: page.items.length, hasMore: page.hasMore });
+      return { account: account.username ? `@${account.username}` : account.remoteAccountId, ...page, canReply: account.scopes.includes(threadsScope.manageReplies) && account.scopes.includes(threadsScope.publish) };
+    } catch (error) { this.threadsFailure(error, "đọc bài viết nhắc đến Threads"); }
+  }
+
+  async threadsRepliesPage(actor: AdminIdentity, mediaIdInput: unknown, cursorInput: unknown) {
+    const mediaId = this.threadsMediaId(mediaIdInput);
+    const cursor = this.threadsCursor(cursorInput);
+    const account = await this.selectedThreadsAccount();
+    const canReadReplies = account.scopes.includes(threadsScope.readReplies) || account.scopes.includes(threadsScope.manageReplies);
+    if (!canReadReplies) this.requireThreadsScopes(account.scopes, [threadsScope.readReplies]);
+    try {
+      const page = await this.threads.repliesPage({ mediaId, token: account.token, after: cursor });
+      this.log("threads.replies_viewed", actor.id, account.id, { mediaId, fetched: page.items.length, hasMore: page.hasMore });
+      return { ...page, canManageReplies: account.scopes.includes(threadsScope.manageReplies), canReply: account.scopes.includes(threadsScope.manageReplies) && account.scopes.includes(threadsScope.publish) };
+    } catch (error) { this.threadsFailure(error, "đọc phản hồi Threads"); }
+  }
+
+  async replyToThreadsMedia(actor: AdminIdentity, mediaIdInput: unknown, textInput: unknown) {
+    const mediaId = this.threadsMediaId(mediaIdInput);
+    const text = boundedText(textInput, "Phản hồi Threads", 500, true);
+    if (Buffer.byteLength(text, "utf8") > 500) throw new BadRequestException("Phản hồi Threads tối đa 500 byte UTF-8.");
+    const account = await this.selectedThreadsAccount();
+    this.requireThreadsScopes(account.scopes, [threadsScope.manageReplies, threadsScope.publish]);
+    try {
+      const result = await this.threads.replyTo({ userId: account.remoteAccountId, token: account.token, mediaId, text });
+      this.log("threads.reply_published", actor.id, account.id, { parentMediaId: mediaId, replyMediaId: result.mediaId });
+      return { ...result, published: true };
+    } catch (error) { this.threadsFailure(error, "gửi phản hồi Threads"); }
+  }
+
+  async setThreadsReplyVisibility(actor: AdminIdentity, replyIdInput: unknown, hiddenInput: unknown) {
+    const replyId = this.threadsMediaId(replyIdInput);
+    if (typeof hiddenInput !== "boolean") throw new BadRequestException("Trạng thái ẩn phản hồi phải là true hoặc false.");
+    const account = await this.selectedThreadsAccount();
+    this.requireThreadsScopes(account.scopes, [threadsScope.manageReplies]);
+    try {
+      const result = await this.threads.manageReply({ replyId, token: account.token, hidden: hiddenInput });
+      if (result.success !== true) throw new MetaRequestError("THREADS_REPLY_VISIBILITY_RESPONSE_INVALID", false);
+      this.log("threads.reply_visibility_updated", actor.id, account.id, { replyId, hidden: hiddenInput });
+      return { replyId, hidden: hiddenInput };
+    } catch (error) { this.threadsFailure(error, "cập nhật trạng thái phản hồi Threads"); }
+  }
+
+  async deleteThreadsMedia(actor: AdminIdentity, mediaIdInput: unknown) {
+    const mediaId = this.threadsMediaId(mediaIdInput);
+    const account = await this.selectedThreadsAccount();
+    this.requireThreadsScopes(account.scopes, [threadsScope.delete]);
+    try {
+      const result = await this.threads.deleteMedia(mediaId, account.token);
+      if (result.success !== true) throw new MetaRequestError("THREADS_DELETE_RESPONSE_INVALID", false);
+      this.log("threads.media_deleted", actor.id, account.id, { mediaId });
+      return { deleted: true, mediaId };
+    } catch (error) { this.threadsFailure(error, "xóa bài Threads"); }
+  }
+
+  async searchThreadsPosts(actor: AdminIdentity, queryInput: unknown, cursorInput: unknown) {
+    const query = typeof queryInput === "string" ? queryInput.trim().slice(0, 100) : "";
+    if (query.length < 2) throw new BadRequestException("Nhập ít nhất 2 ký tự để tìm kiếm Threads.");
+    const cursor = this.threadsCursor(cursorInput);
+    const account = await this.selectedThreadsAccount();
+    this.requireThreadsScopes(account.scopes, [threadsScope.keywordSearch]);
+    try {
+      const page = await this.threads.searchPosts({ query, token: account.token, after: cursor });
+      this.log("threads.public_search", actor.id, account.id, { resultCount: page.items.length });
+      return { query, ...page };
+    } catch (error) { this.threadsFailure(error, "tìm nội dung công khai trên Threads"); }
+  }
+
+  async discoverThreadsProfile(actor: AdminIdentity, usernameInput: unknown) {
+    const username = typeof usernameInput === "string" ? usernameInput.trim().replace(/^@/, "") : "";
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(username)) throw new BadRequestException("Tên người dùng Threads không hợp lệ.");
+    const account = await this.selectedThreadsAccount();
+    this.requireThreadsScopes(account.scopes, [threadsScope.profileDiscovery]);
+    try {
+      const result = await this.threads.discoverProfile({ username, token: account.token });
+      this.log("threads.profile_discovered", actor.id, account.id, { resultCount: result.items.length });
+      return result;
+    } catch (error) { this.threadsFailure(error, "tìm hồ sơ Threads"); }
+  }
+
+  async threadsMarketingInsights(actor: AdminIdentity, daysInput: unknown) {
+    const days = typeof daysInput === "string" ? Number(daysInput) : daysInput;
+    if (![7, 30, 90].includes(days as number)) throw new BadRequestException("Khoảng thời gian Threads phải là 7, 30 hoặc 90 ngày.");
+    const account = await this.selectedThreadsAccount();
+    if (!account.scopes.includes(threadsScope.insights)) return { account: account.username ? `@${account.username}` : account.remoteAccountId, days, insightsAvailable: false, requiredScope: threadsScope.insights, metrics: {}, posts: [], postsError: null };
+    this.requireThreadsScopes(account.scopes, [threadsScope.basic]);
+    const until = Math.floor(Date.now() / 1000);
+    const since = until - (days as number) * 86400;
+    try {
+      const summary = await this.threads.accountInsights({ token: account.token, metrics: ["views", "likes", "replies", "reposts", "quotes", "clicks"], since, until });
+      const metrics: Record<string, number | null> = {};
+      for (const result of summary.data || []) {
+        if (!result.name) continue;
+        const total = result.total_value?.value;
+        const values = result.values?.map((item) => item.value).filter((value): value is number => typeof value === "number" && Number.isFinite(value)) || [];
+        metrics[result.name] = typeof total === "number" && Number.isFinite(total) ? total : values.length ? values.reduce((sum, value) => sum + value, 0) : null;
+      }
+      try {
+        const followers = await this.threads.accountInsights({ token: account.token, metrics: ["followers_count"] });
+        const followerMetric = followers.data?.find((item) => item.name === "followers_count");
+        const value = followerMetric?.total_value?.value ?? followerMetric?.values?.[0]?.value;
+        metrics.followers_count = typeof value === "number" && Number.isFinite(value) ? value : null;
+      } catch (error) {
+        metrics.followers_count = null;
+        const code = error instanceof MetaRequestError ? error.code : "THREADS_FOLLOWERS_INSIGHTS_UNAVAILABLE";
+        this.logger.warn(JSON.stringify({ event: "social.threads.followers_insights_unavailable", adminId: actor.id, accountId: account.id, code }));
+      }
+
+      let recentMedia: Awaited<ReturnType<SocialThreadsClient["mediaPage"]>>["items"] = [];
+      let postsError: string | null = null;
+      try { recentMedia = (await this.threads.mediaPage({ token: account.token })).items.slice(0, 8); }
+      catch (error) {
+        postsError = error instanceof MetaRequestError ? error.code : "THREADS_MEDIA_FETCH_FAILED";
+        this.logger.warn(JSON.stringify({ event: "social.threads.media_insights_list_failed", adminId: actor.id, accountId: account.id, code: postsError }));
+      }
+
+      const posts: Array<Record<string, unknown>> = [];
+      for (let index = 0; index < recentMedia.length; index += 3) {
+        const batch = await Promise.all(recentMedia.slice(index, index + 3).map(async (item) => {
+          const postMetrics: Record<string, number | null> = {};
+          let insightsError: string | null = null;
+          try {
+            const insights = await this.threads.postInsights({ mediaId: item.id, token: account.token, metrics: ["views", "likes", "replies", "reposts", "quotes", "shares"] });
+            for (const result of insights.data || []) {
+              if (!result.name) continue;
+              const value = result.total_value?.value ?? result.values?.[0]?.value;
+              postMetrics[result.name] = typeof value === "number" && Number.isFinite(value) ? value : null;
+            }
+          } catch (error) { insightsError = error instanceof MetaRequestError ? error.code : "THREADS_POST_INSIGHTS_FAILED"; }
+          return { id: item.id, text: item.text || "", mediaType: item.media_type || "", mediaUrl: item.media_url || null, permalink: item.permalink || null, timestamp: item.timestamp || null, metrics: postMetrics, insightsError };
+        }));
+        posts.push(...batch);
+      }
+      this.log("threads.marketing_insights_viewed", actor.id, account.id, { days, posts: posts.length, postInsightErrors: posts.filter((post) => post.insightsError).length });
+      return { account: account.username ? `@${account.username}` : account.remoteAccountId, days, from: new Date(since * 1000).toISOString(), to: new Date(until * 1000).toISOString(), insightsAvailable: true, metrics, posts, postsError };
+    } catch (error) { this.threadsFailure(error, "đọc Insights Threads"); }
   }
 
   async disconnect(actor: AdminIdentity, connectionId: string) {
@@ -783,6 +1069,93 @@ export class SocialService {
       const previewUrl = target.mediaAsset ? this.media.publicDeliveryUrl({ ...target.mediaAsset, size: 0, data: null, createdAt: new Date(), updatedAt: new Date() } as never) : importedMediaAssets[0]?.previewUrl || null;
       return { ...target, importedMediaAssets, previewUrl, account: target.account ? { id: target.account.id, platform: target.account.platform, displayName: target.account.displayName, username: target.account.username, active: target.account.active } : undefined };
     }) };
+  }
+
+  private async selectedInstagramMessagingAccount() {
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, remoteAccountId: true, username: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối. Vào Mạng xã hội → Tài khoản để chọn tài khoản trước.");
+    if (!account.connection.scopes.includes(instagramMessageScope)) throw new ConflictException(`Tài khoản chưa được cấp quyền ${instagramMessageScope}. Bật quyền trong Meta, sau đó kết nối lại Instagram để cập nhật token.`);
+    let token: string;
+    try { token = decryptMetaToken(account.accessTokenCiphertext); }
+    catch { throw new ServiceUnavailableException("Không giải mã được token Instagram. Kiểm tra SOCIAL_META_ENCRYPTION_KEY trên máy chủ rồi kết nối lại tài khoản."); }
+    return { id: account.id, remoteAccountId: account.remoteAccountId, username: account.username, token };
+  }
+
+  private async readInstagramConversation(conversationId: string, instagramId: string, token: string) {
+    const result = await this.instagram.conversationMessages(conversationId, token);
+    if (result.id !== conversationId) throw new MetaRequestError("INSTAGRAM_CONVERSATION_ID_MISMATCH", false);
+    const messages = (result.messages?.data || [])
+      .filter((message) => typeof message.id === "string" && message.id.length > 0)
+      .sort((left, right) => (this.instagramMessageTime(left.created_time) ?? 0) - (this.instagramMessageTime(right.created_time) ?? 0));
+    const latestInbound = [...messages].reverse().find((message) => message.from?.id && message.from.id !== instagramId);
+    const latestInboundTime = this.instagramMessageTime(latestInbound?.created_time);
+    const replyWindowExpiresAt = latestInboundTime == null ? null : new Date(latestInboundTime + 24 * 60 * 60 * 1000).toISOString();
+    const now = Date.now();
+    const replyAllowed = latestInboundTime != null && latestInboundTime <= now + 5 * 60 * 1000 && latestInboundTime + 24 * 60 * 60 * 1000 > now;
+    return {
+      id: conversationId,
+      updated_time: result.updated_time || null,
+      messages: { data: messages },
+      customer: latestInbound?.from?.username || null,
+      replyAllowed,
+      replyWindowExpiresAt,
+      latestInbound,
+    };
+  }
+
+  private instagramMessageTime(value: string | undefined) {
+    if (!value) return null;
+    const numeric = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : null;
+    const timestamp = numeric != null ? (numeric < 1_000_000_000_000 ? numeric * 1000 : numeric) : Date.parse(value);
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
+
+  private instagramMessagingFailure(error: unknown, operation: string): never {
+    const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_MESSAGES_API_REQUEST_FAILED";
+    this.logger.warn(JSON.stringify({ event: "social.instagram.messages_api_failed", operation, code }));
+    if (error instanceof MetaRequestError && error.reauthRequired) throw new ServiceUnavailableException(`Token Instagram đã hết hạn hoặc bị thu hồi khi ${operation} (${code}). Hãy kết nối lại tài khoản.`);
+    if (error instanceof MetaRequestError && ["INSTAGRAM_GRAPH_10", "INSTAGRAM_GRAPH_200"].includes(error.code)) throw new ConflictException(`Meta từ chối quyền khi ${operation} (${code}). Kiểm tra instagram_manage_messages và cài đặt cho phép truy cập tin nhắn, rồi kết nối lại Instagram.`);
+    throw new ServiceUnavailableException(`Không thể ${operation} (${code}). Kiểm tra quyền Meta và nhật ký API.`);
+  }
+
+  private async selectedThreadsAccount() {
+    const account = await this.prisma.socialAccount.findFirst({
+      where: { platform: "THREADS", active: true, selected: true, connection: { status: "ACTIVE" } },
+      select: { id: true, remoteAccountId: true, username: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+    });
+    if (!account) throw new ConflictException("Chưa chọn tài khoản Threads đang kết nối. Vào Mạng xã hội → Tài khoản để chọn tài khoản trước.");
+    let token: string;
+    try { token = decryptMetaToken(account.accessTokenCiphertext); }
+    catch { throw new ServiceUnavailableException("Không giải mã được token Threads. Kiểm tra SOCIAL_META_ENCRYPTION_KEY trên máy chủ rồi kết nối lại tài khoản."); }
+    return { id: account.id, remoteAccountId: account.remoteAccountId, username: account.username, scopes: account.connection.scopes, token };
+  }
+
+  private requireThreadsScopes(granted: string[], required: string[]) {
+    const missing = required.filter((scope) => !granted.includes(scope));
+    if (missing.length) throw new ConflictException(`Threads chưa được cấp quyền ${missing.join(", ")}. Cấp quyền trong Meta rồi kết nối lại Threads để cập nhật token.`);
+  }
+
+  private threadsCursor(value: unknown) {
+    if (value == null || value === "") return null;
+    if (typeof value !== "string" || value.length > 500) throw new BadRequestException("Con trỏ phân trang Threads không hợp lệ. Hãy tải lại danh sách.");
+    return value;
+  }
+
+  private threadsMediaId(value: unknown) {
+    const mediaId = typeof value === "string" ? value.trim() : "";
+    if (!/^\d{1,40}$/.test(mediaId)) throw new BadRequestException("Mã bài Threads không hợp lệ.");
+    return mediaId;
+  }
+
+  private threadsFailure(error: unknown, operation: string): never {
+    const code = error instanceof MetaRequestError ? error.code : "THREADS_API_REQUEST_FAILED";
+    this.logger.warn(JSON.stringify({ event: "social.threads.api_request_failed", operation, code }));
+    if (error instanceof MetaRequestError && error.reauthRequired) throw new ServiceUnavailableException(`Token Threads đã hết hạn hoặc bị thu hồi khi ${operation} (${code}). Hãy kết nối lại tài khoản.`);
+    if (error instanceof MetaRequestError && ["THREADS_GRAPH_10", "THREADS_GRAPH_200"].includes(error.code)) throw new ConflictException(`Meta từ chối quyền khi ${operation} (${code}). Kiểm tra quyền Threads trong Meta và kết nối lại tài khoản để cấp quyền mới.`);
+    throw new ServiceUnavailableException(`Không thể ${operation} (${code}). Kiểm tra quyền ứng dụng, token và nhật ký API.`);
   }
 
   private encryptionConfigured() {

@@ -4,6 +4,7 @@ export const instagramScopes = ["instagram_basic", "instagram_content_publish"];
 export const instagramDeleteScope = "instagram_manage_contents";
 export const instagramCommentScope = "instagram_manage_comments";
 export const instagramInsightsScope = "instagram_manage_insights";
+export const instagramMessageScope = "instagram_manage_messages";
 
 export function socialInstagramConfig() {
   const appId = process.env.SOCIAL_INSTAGRAM_APP_ID?.trim() || "";
@@ -26,6 +27,9 @@ export function socialInstagramConfig() {
 type InstagramReply<T> = T & { error?: { code?: number; error_subcode?: number; message?: string; type?: string; fbtrace_id?: string }; error_message?: string; error_type?: string };
 type UnifiedAccount = { id: string; username?: string };
 export type InstagramMedia = { id: string; caption?: string; media_type?: string; media_product_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; is_comment_enabled?: boolean; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
+export type InstagramComment = { id: string; text?: string; timestamp?: string; username?: string; hidden?: boolean; like_count?: number; replies?: { data?: Array<{ id: string; text?: string; timestamp?: string; username?: string }> } };
+export type InstagramMessage = { id: string; created_time?: string; message?: string; from?: { id?: string; username?: string }; to?: { data?: Array<{ id?: string; username?: string }> } };
+export type InstagramConversation = { id: string; updated_time?: string; participants?: { data?: Array<{ id?: string; username?: string }> } };
 export type InstagramInsight = { name?: string; total_value?: { value?: number }; values?: Array<{ value?: number }> };
 
 export class SocialInstagramClient {
@@ -66,15 +70,15 @@ export class SocialInstagramClient {
     if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
     const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
     const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token).catch(() => ({ data: [] }));
-    const optionalScopes = (grantedPermissions.data || [])
-      .filter((permission) => permission.status === "granted" && [instagramDeleteScope, instagramCommentScope, instagramInsightsScope].includes(permission.permission || ""))
+    const grantedScopes = (grantedPermissions.data || [])
+      .filter((permission) => permission.status === "granted" && permission.permission?.startsWith("instagram_"))
       .map((permission) => permission.permission!);
     return {
       businessId,
       displayName: `Instagram Business ${businessId}`.slice(0, 180),
       token: tokenReply.access_token,
       expiresAt,
-      scopes: [...new Set([...instagramScopes, ...optionalScopes])],
+      scopes: [...new Set(grantedScopes)],
       accounts: accounts.map((account) => ({
         userId: account.id,
         username: account.username || null,
@@ -149,6 +153,53 @@ export class SocialInstagramClient {
     return this.graphPost<{ success?: boolean }>(encodeURIComponent(mediaId), token, { comment_enabled: String(enabled) });
   }
 
+  async commentsPage(mediaId: string, token: string, after?: string | null) {
+    const result = await this.graphGet<{ data?: InstagramComment[]; paging?: { cursors?: { after?: string }; next?: string } }>(`${encodeURIComponent(mediaId)}/comments`, token, {
+      fields: "id,text,timestamp,username,hidden,like_count,replies{id,text,timestamp,username}",
+      limit: "50",
+      ...(after ? { after } : {}),
+    });
+    const nextCursor = result.paging?.cursors?.after || null;
+    return { items: (result.data || []).filter((comment) => typeof comment.id === "string" && comment.id.length > 0), nextCursor, hasMore: Boolean(result.paging?.next && nextCursor && nextCursor !== (after || null)) };
+  }
+
+  async replyToComment(commentId: string, token: string, message: string) {
+    return this.graphPost<{ id?: string }>(`${encodeURIComponent(commentId)}/replies`, token, { message });
+  }
+
+  async setCommentHidden(commentId: string, token: string, hidden: boolean) {
+    return this.graphPost<{ success?: boolean }>(encodeURIComponent(commentId), token, { hide: String(hidden) });
+  }
+
+  async deleteComment(commentId: string, token: string) {
+    const url = new URL(this.graph(encodeURIComponent(commentId)));
+    url.searchParams.set("access_token", token);
+    return this.call<{ success?: boolean }>(url, "DELETE");
+  }
+
+  async conversationsPage(instagramId: string, token: string, after?: string | null) {
+    const result = await this.graphGet<{ data?: InstagramConversation[]; paging?: { cursors?: { after?: string }; next?: string } }>(`${encodeURIComponent(instagramId)}/conversations`, token, {
+      platform: "instagram",
+      fields: "id,updated_time",
+      limit: "25",
+      ...(after ? { after } : {}),
+    });
+    const nextCursor = result.paging?.cursors?.after || null;
+    return { items: (result.data || []).filter((conversation) => typeof conversation.id === "string" && conversation.id.length > 0), nextCursor, hasMore: Boolean(result.paging?.next && nextCursor && nextCursor !== (after || null)) };
+  }
+
+  async conversationMessages(conversationId: string, token: string) {
+    return this.graphGet<{ id?: string; updated_time?: string; messages?: { data?: InstagramMessage[] } }>(encodeURIComponent(conversationId), token, {
+      fields: "id,updated_time,messages.limit(20){id,created_time,from,to,message}",
+    });
+  }
+
+  async sendDirectMessage(instagramId: string, token: string, recipientId: string, message: string) {
+    const url = new URL(this.graph(`${encodeURIComponent(instagramId)}/messages`));
+    url.searchParams.set("access_token", token);
+    return this.call<{ recipient_id?: string; message_id?: string }>(url, "POST", JSON.stringify({ recipient: { id: recipientId }, message: { text: message } }));
+  }
+
   async reconcile(input: { instagramId: string; token: string; containerId: string | null; mediaId: string | null }) {
     if (!input.containerId && !input.mediaId) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "REMOTE_ID_MISSING" };
     try {
@@ -191,9 +242,9 @@ export class SocialInstagramClient {
     return this.call<T>(url, "POST", body, publishing);
   }
 
-  private async call<T>(url: string | URL, method: "GET" | "POST" | "DELETE" = "GET", parameters?: URLSearchParams, publishing = false): Promise<T> {
+  private async call<T>(url: string | URL, method: "GET" | "POST" | "DELETE" = "GET", parameters?: URLSearchParams | string, publishing = false): Promise<T> {
     try {
-      const response = await fetch(url, { method, headers: { Accept: "application/json", ...(parameters ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) }, ...(parameters ? { body: parameters } : {}), cache: "no-store", signal: AbortSignal.timeout(30_000) });
+      const response = await fetch(url, { method, headers: { Accept: "application/json", ...(parameters ? { "Content-Type": typeof parameters === "string" ? "application/json" : "application/x-www-form-urlencoded" } : {}) }, ...(parameters ? { body: parameters } : {}), cache: "no-store", signal: AbortSignal.timeout(30_000) });
       const result = await response.json().catch(() => ({})) as InstagramReply<T>;
       if (!response.ok || result.error || result.error_message) {
         const code = typeof result.error?.code === "number" ? `INSTAGRAM_GRAPH_${result.error.code}` : `INSTAGRAM_HTTP_${response.status}`;

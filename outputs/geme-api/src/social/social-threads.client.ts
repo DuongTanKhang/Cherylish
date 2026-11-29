@@ -1,6 +1,48 @@
 import { MetaRequestError } from "./social-meta.client.js";
 
-const scopes = ["threads_basic", "threads_content_publish"];
+export const threadsScopes = [
+  "threads_basic",
+  "threads_content_publish",
+  "threads_delete",
+  "threads_keyword_search",
+  "threads_manage_insights",
+  "threads_manage_mentions",
+  "threads_manage_replies",
+  "threads_profile_discovery",
+  "threads_read_replies",
+] as const;
+
+export const threadsScope = {
+  basic: "threads_basic",
+  publish: "threads_content_publish",
+  delete: "threads_delete",
+  keywordSearch: "threads_keyword_search",
+  insights: "threads_manage_insights",
+  mentions: "threads_manage_mentions",
+  manageReplies: "threads_manage_replies",
+  profileDiscovery: "threads_profile_discovery",
+  readReplies: "threads_read_replies",
+} as const;
+
+type ThreadsPost = {
+  id: string;
+  text?: string;
+  media_type?: string;
+  media_url?: string;
+  permalink?: string;
+  timestamp?: string;
+  username?: string;
+  has_replies?: boolean;
+  is_reply?: boolean;
+  is_reply_owned_by_me?: boolean;
+  reply_audience?: string;
+  root_post?: { id?: string };
+  replied_to?: { id?: string };
+  error?: { code?: number };
+};
+
+type ThreadsPage = { data?: ThreadsPost[]; paging?: { cursors?: { after?: string }; next?: string } };
+type ThreadsInsightsResponse = { data?: Array<{ name?: string; period?: string; total_value?: { value?: number }; values?: Array<{ value?: number }> }> };
 
 export function socialThreadsConfig() {
   const appId = process.env.SOCIAL_THREADS_APP_ID?.trim() || "";
@@ -38,7 +80,7 @@ export class SocialThreadsClient {
     const url = new URL("https://threads.com/oauth/authorize");
     url.searchParams.set("client_id", this.config.appId);
     url.searchParams.set("redirect_uri", this.config.redirectUri);
-    url.searchParams.set("scope", scopes.join(","));
+    url.searchParams.set("scope", threadsScopes.join(","));
     url.searchParams.set("response_type", "code");
     url.searchParams.set("state", state);
     return url.toString();
@@ -59,6 +101,8 @@ export class SocialThreadsClient {
     const expiresIn = long.expires_in || short.expires_in || 3600;
     const profile = await this.call<ThreadsResponse>(`${this.base}/me?fields=id,username,name`, "GET", undefined, token);
     if (!profile.id || profile.id !== short.user_id) throw new MetaRequestError("THREADS_PROFILE_MISMATCH", false);
+    const grantedScopes = await this.debugTokenScopes(token);
+    if (!grantedScopes.includes(threadsScope.basic)) throw new MetaRequestError("THREADS_BASIC_PERMISSION_MISSING", false);
     const username = profile.username || "";
     return {
       userId: profile.id,
@@ -66,8 +110,20 @@ export class SocialThreadsClient {
       username: username || null,
       token,
       expiresAt: new Date(Date.now() + Number(expiresIn) * 1000),
-      scopes,
+      scopes: grantedScopes,
     };
+  }
+
+  private async debugTokenScopes(token: string) {
+    if (!this.config.configured) throw new MetaRequestError("THREADS_APP_CONFIG_MISSING", false);
+    const debug = await this.call<{ data?: { app_id?: string; is_valid?: boolean; scopes?: string[]; granular_scopes?: Array<{ scope?: string }> }; error?: { code?: number } }>(
+      "https://graph.facebook.com/debug_token",
+      "GET",
+      { input_token: token, access_token: `${this.config.appId}|${this.config.appSecret}` },
+    );
+    if (!debug.data?.is_valid || debug.data.app_id !== this.config.appId) throw new MetaRequestError("THREADS_TOKEN_DEBUG_INVALID", false);
+    const granted = new Set([...(debug.data.scopes || []), ...(debug.data.granular_scopes || []).map((item) => item.scope || "")]);
+    return threadsScopes.filter((scope) => granted.has(scope));
   }
 
   async refreshToken(token: string) {
@@ -93,6 +149,75 @@ export class SocialThreadsClient {
     return { containerId: container.id, mediaId: published.id };
   }
 
+  async mediaPage(input: { token: string; after?: string | null }): Promise<{ items: ThreadsPost[]; nextCursor: string | null; hasMore: boolean }> {
+    const page = await this.listPage("me/threads", input.token, input.after, {
+      fields: "id,text,media_type,media_url,permalink,timestamp,username,has_replies,is_reply,reply_audience",
+    });
+    return page;
+  }
+
+  async mentionsPage(input: { token: string; after?: string | null }): Promise<{ items: ThreadsPost[]; nextCursor: string | null; hasMore: boolean }> {
+    return this.listPage("me/mentions", input.token, input.after, {
+      fields: "id,text,media_type,media_url,permalink,timestamp,username,has_replies,is_reply,reply_audience",
+    });
+  }
+
+  async repliesPage(input: { mediaId: string; token: string; after?: string | null }) {
+    return this.listPage(`${encodeURIComponent(input.mediaId)}/conversation`, input.token, input.after, {
+      fields: "id,text,media_type,permalink,timestamp,username,has_replies,is_reply,is_reply_owned_by_me,root_post,replied_to",
+      reverse: "false",
+    });
+  }
+
+  async searchPosts(input: { query: string; token: string; after?: string | null }) {
+    return this.listPage("keyword_search", input.token, input.after, {
+      q: input.query,
+      search_type: "TOP",
+      fields: "id,text,media_type,media_url,permalink,timestamp,username,has_replies,is_reply",
+    });
+  }
+
+  async discoverProfile(input: { username: string; token: string }) {
+    const profile = await this.call<{ id?: string; username?: string; name?: string; threads_profile_picture_url?: string; biography?: string; error?: { code?: number } }>(`${this.base}/profile_lookup`, "GET", { username: input.username }, input.token);
+    if (!profile.id) throw new MetaRequestError("THREADS_PROFILE_LOOKUP_EMPTY", false);
+    const page = await this.listPage(`${encodeURIComponent(profile.id)}/threads`, input.token, null, {
+      fields: "id,text,media_type,media_url,permalink,timestamp,username,has_replies,is_reply",
+    });
+    return { profile: { id: profile.id, username: profile.username || input.username, name: profile.name || null, pictureUrl: profile.threads_profile_picture_url || null, biography: profile.biography || null }, ...page };
+  }
+
+  async accountInsights(input: { token: string; metrics: string[]; since?: number; until?: number }) {
+    const params: Record<string, string> = { metric: input.metrics.join(",") };
+    if (input.since != null) params.since = String(input.since);
+    if (input.until != null) params.until = String(input.until);
+    return this.call<ThreadsInsightsResponse & { error?: { code?: number } }>(`${this.base}/me/threads_insights`, "GET", params, input.token);
+  }
+
+  async postInsights(input: { mediaId: string; token: string; metrics: string[] }) {
+    return this.call<ThreadsInsightsResponse & { error?: { code?: number } }>(`${this.base}/${encodeURIComponent(input.mediaId)}/insights`, "GET", { metric: input.metrics.join(",") }, input.token);
+  }
+
+  async deleteMedia(mediaId: string, token: string) {
+    return this.call<{ success?: boolean; error?: { code?: number } }>(`${this.base}/${encodeURIComponent(mediaId)}`, "DELETE", undefined, token);
+  }
+
+  async manageReply(input: { replyId: string; token: string; hidden: boolean }) {
+    return this.call<{ success?: boolean; error?: { code?: number } }>(`${this.base}/${encodeURIComponent(input.replyId)}/manage_reply`, "POST", { hide: String(input.hidden) }, input.token);
+  }
+
+  async replyTo(input: { userId: string; token: string; mediaId: string; text: string }) {
+    const container = await this.call<ThreadsResponse>(`${this.base}/${encodeURIComponent(input.userId)}/threads`, "POST", {
+      media_type: "TEXT",
+      text: input.text,
+      reply_to_id: input.mediaId,
+    }, input.token, true);
+    if (!container.id) throw new MetaRequestError("THREADS_REPLY_CONTAINER_RESPONSE_INVALID", false);
+    await new Promise((resolve) => setTimeout(resolve, 30_000));
+    const published = await this.call<ThreadsResponse>(`${this.base}/${encodeURIComponent(input.userId)}/threads_publish`, "POST", { creation_id: container.id }, input.token, true);
+    if (!published.id) throw new MetaRequestError("THREADS_REPLY_PUBLISH_RESPONSE_INVALID", false, true);
+    return { containerId: container.id, mediaId: published.id };
+  }
+
   async reconcile(input: { mediaId: string | null; token: string }) {
     if (!input.mediaId) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "REMOTE_ID_MISSING" };
     try {
@@ -112,10 +237,21 @@ export class SocialThreadsClient {
     return url.toString();
   }
 
-  private async call<T extends ThreadsResponse>(target: string | URL, method: "GET" | "POST", parameters?: Record<string, string>, token?: string, publishing = false): Promise<T> {
+  private async listPage(path: string, token: string, after: string | null | undefined, parameters: Record<string, string>) {
+    const page = await this.call<ThreadsPage & { error?: { code?: number } }>(`${this.base}/${path}`, "GET", {
+      ...parameters,
+      limit: "25",
+      ...(after ? { after } : {}),
+    }, token);
+    const items = Array.isArray(page.data) ? page.data : [];
+    const nextCursor = page.paging?.cursors?.after || null;
+    return { items, nextCursor, hasMore: Boolean(nextCursor || page.paging?.next) };
+  }
+
+  private async call<T extends { error?: { code?: number } }>(target: string | URL, method: "GET" | "POST" | "DELETE", parameters?: Record<string, string>, token?: string, publishing = false): Promise<T> {
     const url = new URL(target);
     const body = method === "POST" ? new URLSearchParams({ ...(parameters || {}), ...(token ? { access_token: token } : {}) }) : undefined;
-    if (method === "GET") {
+    if (method !== "POST") {
       for (const [key, value] of Object.entries(parameters || {})) url.searchParams.set(key, value);
       if (token) url.searchParams.set("access_token", token);
     }

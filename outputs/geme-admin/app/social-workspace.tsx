@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { getCollectionState, mergeSocialPage, socialPostStatusSummary, socialProductLinkWarning, socialUpdatedAtLabel, updateSocialProductLink } from "../lib/social-ui-state.mjs";
 
 type Platform = "FACEBOOK_PAGE" | "INSTAGRAM" | "THREADS";
@@ -12,6 +12,17 @@ type SocialPost = { id: string; title: string; status: string; revision: number;
 type PostPage = { items: SocialPost[]; nextCursor: string | null; hasMore: boolean };
 type InstagramMedia = { id: string; caption?: string; media_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; is_comment_enabled?: boolean; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
 type InstagramMediaPage = { account: string; items: InstagramMedia[]; nextCursor: string | null; hasMore: boolean; canDelete: boolean; canManageComments: boolean };
+type InstagramComment = { id: string; text?: string; timestamp?: string; username?: string; hidden?: boolean; like_count?: number; replies?: { data?: Array<{ id: string; text?: string; timestamp?: string; username?: string }> } };
+type InstagramCommentPage = { mediaId: string; items: InstagramComment[]; nextCursor: string | null; hasMore: boolean };
+type InstagramConversation = { id: string; updated_time?: string | null };
+type InstagramConversationPage = { account: string; items: InstagramConversation[]; nextCursor: string | null; hasMore: boolean };
+type InstagramDirectMessage = { id: string; created_time?: string; message?: string; from?: { id?: string; username?: string }; to?: { data?: Array<{ id?: string; username?: string }> } };
+type InstagramConversationDetail = { id: string; updated_time?: string | null; messages: { data: InstagramDirectMessage[] }; customer: string | null; replyAllowed: boolean; replyWindowExpiresAt: string | null };
+type InstagramInsights = { account: string; days: number; insightsAvailable: boolean; requiredScope?: string; metrics: Record<string, number | null>; posts: Array<{ id: string; caption: string; mediaType: string; mediaProductType: string; mediaUrl: string | null; permalink: string | null; timestamp: string | null; metrics: Record<string, number | null>; insightsError: string | null }>; postsError: string | null };
+type ThreadsMedia = { id: string; text?: string; media_type?: string; media_url?: string; permalink?: string; timestamp?: string; username?: string; has_replies?: boolean; is_reply?: boolean; is_reply_owned_by_me?: boolean; root_post?: { id?: string }; replied_to?: { id?: string } };
+type ThreadsPage = { account?: string; items: ThreadsMedia[]; nextCursor: string | null; hasMore: boolean; canDelete?: boolean; canReadReplies?: boolean; canManageReplies?: boolean; canReply?: boolean };
+type ThreadsReplyPage = { items: ThreadsMedia[]; nextCursor: string | null; hasMore: boolean; canManageReplies: boolean; canReply: boolean; loading?: boolean };
+type ThreadsInsights = { account: string; days: number; insightsAvailable: boolean; requiredScope?: string; metrics: Record<string, number | null>; posts: Array<{ id: string; text: string; mediaType: string; mediaUrl: string | null; permalink: string | null; timestamp: string | null; metrics: Record<string, number | null>; insightsError: string | null }>; postsError: string | null };
 type Status = { configured: boolean; metaConfigured: boolean; instagramConfigured: boolean; facebookConfigured: boolean; threadsConfigured: boolean; threadsMissingConfig?: string[]; encryptionConfigured: boolean; permissionsRequired: string[]; accounts: Account[]; metrics: Partial<Record<"drafts" | "scheduled" | "published" | "partial" | "failed" | "unknown", number>> };
 type Composer = { id?: string; title: string; sourceProductId: string; sourceProductVariantId: string; targets: DraftTarget[]; scheduleLocal: string; commerceReviewed: boolean };
 type ResourceState = "loading" | "ready" | "error";
@@ -22,16 +33,22 @@ const platformMark = (platform: Platform) => platform === "INSTAGRAM" ? "IG" : p
 const platformClass = (platform: Platform) => platform === "INSTAGRAM" ? "instagram" : platform === "THREADS" ? "threads" : "facebook";
 const statusName: Record<string, string> = { DRAFT: "Bản nháp", APPROVED: "Đã duyệt", SCHEDULED: "Đã lên lịch", PUBLISHING: "Đang đăng", PUBLISHED: "Đã đăng", PARTIAL: "Đăng một phần", FAILED: "Thất bại", UNKNOWN: "Cần đối soát", CANCELLED: "Đã hủy" };
 const formatDate = (value?: string | null) => value ? new Date(value).toLocaleString("vi-VN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Ho_Chi_Minh" }) : "—";
+const formatInstagramDate = (value?: string | null) => {
+  if (!value) return "—";
+  const numeric = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : null;
+  const date = numeric == null ? new Date(value) : new Date(numeric < 1_000_000_000_000 ? numeric * 1000 : numeric);
+  return Number.isFinite(date.getTime()) ? formatDate(date.toISOString()) : "—";
+};
 const imageAllowed = (platform: Platform, image: Product["images"][number]) => platform === "INSTAGRAM" ? image.mimeType === "image/jpeg" && image.size <= 8 * 1024 * 1024 : ["image/jpeg", "image/png"].includes(image.mimeType);
 
 class SocialApiError extends Error {
   constructor(message: string, readonly detail: string) { super(message); }
 }
 
-async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+async function request<T>(path: string, method = "GET", body?: unknown, base = API): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${API}${path}`, { method, credentials: "include", cache: "no-store", headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    response = await fetch(`${base}${path}`, { method, credentials: "include", cache: "no-store", headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   } catch {
     throw new SocialApiError("Không kết nối được API Cherylish. Kiểm tra dịch vụ rồi thử lại.", `${method} ${path}: không kết nối được proxy.`);
   }
@@ -60,7 +77,7 @@ function blankComposer(accounts: Account[]): Composer {
 }
 
 export default function SocialWorkspace() {
-  const [tab, setTab] = useState<"overview" | "content" | "calendar" | "accounts">("overview");
+  const [tab, setTab] = useState<"overview" | "content" | "instagram" | "threads" | "calendar" | "accounts">("overview");
   const [status, setStatus] = useState<Status | null>(null);
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [recentPosts, setRecentPosts] = useState<SocialPost[]>([]);
@@ -429,7 +446,7 @@ export default function SocialWorkspace() {
     </div>
 
     <nav className="social-tabs" aria-label="Khu vực mạng xã hội" role="tablist">
-      {([["overview", "Tổng quan"], ["content", "Nội dung"], ["calendar", "Lịch đăng"], ["accounts", "Tài khoản"]] as const).map(([key, label]) => <button type="button" role="tab" aria-selected={tab === key} key={key} className={tab === key ? "active" : ""} onClick={() => { setComposer(null); setTab(key); }}>{label}</button>)}
+      {([["overview", "Tổng quan"], ["content", "Nội dung"], ["instagram", "Instagram"], ["threads", "Threads"], ["calendar", "Lịch đăng"], ["accounts", "Tài khoản"]] as const).map(([key, label]) => <button type="button" role="tab" aria-selected={tab === key} key={key} className={tab === key ? "active" : ""} onClick={() => { setComposer(null); setTab(key); }}>{label}</button>)}
     </nav>
     {error && <div className="social-alert" role="alert"><span>!</span><p>{error}</p><button onClick={() => setError("")}>Đóng</button></div>}
     {notice && <div className="social-success" role="status">{notice}<button onClick={() => setNotice("")}>Đóng</button></div>}
@@ -466,7 +483,7 @@ export default function SocialWorkspace() {
           <p>Kết nối Threads riêng qua Threads API; không dùng chung đăng nhập Instagram hoặc Facebook.</p>
           <div className={`social-meta-readiness ${status.threadsConfigured ? "ready" : "needs-setup"}`}><span aria-hidden="true">{status.threadsConfigured ? "●" : "!"}</span>{status.threadsConfigured ? "Sẵn sàng kết nối" : `Thiếu cấu hình: ${(status.threadsMissingConfig || []).join(", ") || "kiểm tra URL OAuth"}`}</div>
           <button type="button" className="social-button social-button-primary" onClick={() => void startThreadsConnect()} disabled={!status.threadsConfigured || busy}>{status.threadsConfigured ? "Kết nối Threads" : "Threads OAuth chưa sẵn sàng"}</button>
-          <p className="social-connect-note">Dùng Threads App ID/secret riêng trong Meta App Dashboard (không dùng cặp Facebook/Instagram); bật Threads API và quyền threads_basic, threads_content_publish. Nếu app ở Development, thêm tài khoản của bạn làm tester và chấp nhận lời mời trong Threads.</p>
+          <p className="social-connect-note">OAuth yêu cầu các quyền Threads đã bật trên Meta: đọc bài, đăng/xóa, Insights, mentions, replies, tìm kiếm và khám phá. Nếu đã kết nối trước đó, hãy kết nối lại để cấp quyền mới vào token.</p>
         </article>
         <article className="social-panel">
           <div className="social-panel-title"><div><span className="social-eyebrow">PUBLISHING STATUS</span><h2>Kênh đã chọn</h2></div><button type="button" className="social-text-button" onClick={() => setTab("accounts")}>Quản lý tài khoản →</button></div>
@@ -475,6 +492,9 @@ export default function SocialWorkspace() {
       </div>
       <article className="social-panel social-recent"><div className="social-panel-title"><div><span className="social-eyebrow">LATEST ACTIVITY</span><h2>Nội dung gần đây</h2></div><button type="button" className="social-text-button" onClick={() => setTab("content")}>Xem tất cả →</button></div><PostList posts={recentPosts.slice(0, 5)} loading={loadState.posts === "loading"} error={loadErrors.posts} onRetry={refresh} onEdit={editPost} onAction={action} onDetails={openDetails} busy={busy} emptyText="Chưa có hoạt động mạng xã hội. Soạn bản nháp đầu tiên để bắt đầu."/></article>
     </> : <ResourcePanel state={loadState.status} error={loadErrors.status} onRetry={refresh} title="Trạng thái kết nối"/>)}
+
+    {tab === "instagram" && <InstagramWorkspace account={status?.accounts.find((account) => account.platform === "INSTAGRAM" && account.selected) || null} configured={Boolean(status?.instagramConfigured)} onConnect={() => void startConnect()} onCompose={openNew} onManageAccounts={() => setTab("accounts")} media={instagramMedia} mediaLoading={syncingInstagram} mediaError={instagramMediaError} hasMore={instagramSyncHasMore} onRefresh={() => syncInstagram(null)} onLoadMore={() => syncInstagram(instagramSyncCursor)} onDelete={deleteInstagramMedia} onUpdateComments={updateInstagramComments} busy={busy}/>}
+    {tab === "threads" && <ThreadsWorkspace account={status?.accounts.find((account) => account.platform === "THREADS" && account.selected) || null} configured={Boolean(status?.threadsConfigured)} missingConfig={status?.threadsMissingConfig || []} onConnect={() => void startThreadsConnect()} onCompose={openNew} onNotify={toast} onManageAccounts={() => setTab("accounts")} busy={busy}/>}
 
     {tab === "accounts" && (status ? <div className="social-panel social-accounts-panel">
       <div className="social-panel-title"><div><span className="social-eyebrow">CONNECTED DESTINATIONS</span><h2>Tài khoản mạng xã hội</h2><p>Instagram, Facebook Page và Threads được kết nối, chọn và đăng độc lập.</p></div><div className="social-heading-actions"><button type="button" className="social-button social-button-light" onClick={() => void startConnect()} disabled={!status.instagramConfigured || busy}>+ Instagram</button><button type="button" className="social-button social-button-light" onClick={() => void startFacebookConnect()} disabled={!status.facebookConfigured || busy}>+ Facebook</button><button type="button" className="social-button social-button-primary" onClick={() => void startThreadsConnect()} disabled={!status.threadsConfigured || busy}>+ Threads</button></div></div>
@@ -535,6 +555,433 @@ function MetricIcon({ kind }: { kind: "draft" | "schedule" | "published" | "revi
   if (kind === "published") return <svg viewBox="0 0 24 24" fill="none"><path d="m5 12 4.5 4.5L19 7"/></svg>;
   if (kind === "review") return <svg viewBox="0 0 24 24" fill="none"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>;
   return <svg viewBox="0 0 24 24" fill="none"><path d="M7 3h7l5 5v13H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v6h5"/></svg>;
+}
+
+function InstagramWorkspace({ account, configured, onConnect, onCompose, onManageAccounts, media, mediaLoading, mediaError, hasMore, onRefresh, onLoadMore, onDelete, onUpdateComments, busy }: { account: Account | null; configured: boolean; onConnect: () => void; onCompose: () => void; onManageAccounts: () => void; media: InstagramMedia[]; mediaLoading: boolean; mediaError: string; hasMore: boolean; onRefresh: () => Promise<void>; onLoadMore: () => Promise<void>; onDelete: (id: string) => Promise<void>; onUpdateComments: (id: string, enabled: boolean) => Promise<void>; busy: boolean }) {
+  const [section, setSection] = useState<"posts" | "comments" | "messages" | "insights" | "permissions">("posts");
+  const [days, setDays] = useState(30);
+  const [insights, setInsights] = useState<InstagramInsights | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsError, setInsightsError] = useState("");
+  const [insightsRefreshKey, setInsightsRefreshKey] = useState(0);
+  const connected = Boolean(account);
+  const scopes = account?.scopes || [];
+  const canManageComments = Boolean(account?.canManageComments || scopes.includes("instagram_manage_comments"));
+  const canReadInsights = scopes.includes("instagram_manage_insights");
+  const canDelete = Boolean(account?.canDeleteMedia || scopes.includes("instagram_manage_contents"));
+
+  useEffect(() => {
+    if (section !== "insights" || !account || !canReadInsights) return;
+    let cancelled = false;
+    setInsightsLoading(true); setInsightsError("");
+    void request<InstagramInsights>(`/insights?days=${days}`, "GET", undefined, "/api/admin/marketing/instagram")
+      .then((result) => { if (!cancelled) setInsights(result); })
+      .catch((error) => { if (!cancelled) setInsightsError(error instanceof Error ? error.message : "Không tải được Insights Instagram."); })
+      .finally(() => { if (!cancelled) setInsightsLoading(false); });
+    return () => { cancelled = true; };
+  }, [section, account?.id, days, canReadInsights, insightsRefreshKey]);
+
+  const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString("vi-VN");
+  const metricRows = [
+    ["views", "Lượt xem nội dung", "Tổng lượt xem hoặc phát nội dung."],
+    ["reach", "Tài khoản tiếp cận", "Tài khoản duy nhất được tiếp cận."],
+    ["accounts_engaged", "Tài khoản tương tác", "Tài khoản đã tương tác với nội dung."],
+    ["total_interactions", "Tổng tương tác", "Lượt thích, bình luận, lưu và chia sẻ mà Meta cung cấp."],
+    ["profile_views", "Lượt xem hồ sơ", "Meta có thể không trả chỉ số này cho một số tài khoản/API."],
+    ["profile_links_taps", "Lượt chạm nút liên hệ", "Chạm nút liên hệ trên hồ sơ, không phải click liên kết bio."],
+    ["follows", "Lượt theo dõi từ bài", "Chỉ có ở một số định dạng và bài viết."],
+    ["likes", "Lượt thích", "Tổng lượt thích được Meta trả về."],
+    ["comments", "Lượt bình luận", "Tổng lượt bình luận được Meta trả về."],
+    ["saved", "Lượt lưu", "Số lần nội dung được lưu."],
+    ["shares", "Lượt chia sẻ", "Số lần nội dung được chia sẻ."],
+    ["reposts", "Lượt đăng lại", "Chỉ hiển thị nếu Meta hỗ trợ với tài khoản/khoảng thời gian."],
+  ] as const;
+  const permissionRows = [
+    ["instagram_basic", "Đọc hồ sơ và bài đăng"],
+    ["instagram_content_publish", "Đăng nội dung từ Admin"],
+    ["instagram_manage_comments", "Đọc, trả lời, ẩn/hiện và xóa bình luận"],
+    ["instagram_manage_insights", "Insights tài khoản và từng bài"],
+    ["instagram_manage_contents", "Xóa bài đã đăng"],
+    ["instagram_manage_messages", "Instagram Direct API"],
+  ] as const;
+
+  return <section className="social-instagram-page" aria-label="Quản lý Instagram">
+    <header className="social-panel social-instagram-header"><div><span className="social-eyebrow">INSTAGRAM PROFESSIONAL</span><h2>Instagram</h2><p>Quản lý bài đăng, bình luận, tin nhắn và Insights trực tiếp qua Meta.</p>{account && <div className="social-instagram-account"><span className="social-platform-mark instagram">IG</span><span><strong>{account.displayName}</strong><small>{account.username ? `@${account.username} · ` : ""}{account.connectionName}</small></span><span className="social-account-state connected">Đã kết nối</span></div>}</div><div className="social-heading-actions">{account ? <><button type="button" className="social-button social-button-light" onClick={onManageAccounts}>Tài khoản</button><button type="button" className="social-button social-button-light" onClick={onCompose} disabled={busy}>+ Soạn bài</button></> : <button type="button" className="social-button social-button-primary" onClick={configured ? onConnect : onManageAccounts}>{configured ? "Kết nối Instagram" : "Cấu hình tài khoản"}</button>}</div></header>
+    {!account && <div className="social-panel social-instagram-setup"><strong>Chưa chọn tài khoản Instagram</strong><p>{configured ? "Kết nối hoặc chọn tài khoản Instagram Professional để đọc nội dung và Insights." : "Thiếu cấu hình OAuth Instagram trên máy chủ."}</p><button type="button" className="social-button social-button-light" onClick={onManageAccounts}>Mở tài khoản mạng xã hội</button></div>}
+    {account && <>
+      <nav className="social-instagram-tabs" role="tablist" aria-label="Khu vực Instagram">
+        {([["posts", "Bài viết"], ["comments", "Bình luận"], ["messages", "Tin nhắn"], ["insights", "Thống kê"], ["permissions", "Quyền đã cấp"]] as const).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={section === key} className={section === key ? "active" : ""} onClick={() => setSection(key)}>{label}</button>)}
+      </nav>
+      {section === "posts" && <InstagramMediaLibrary items={media} loading={mediaLoading} error={mediaError} hasMore={hasMore} canDelete={canDelete} canManageComments={canManageComments} connected={connected} onRefresh={onRefresh} onLoadMore={onLoadMore} onDelete={onDelete} onUpdateComments={onUpdateComments} busy={busy}/>}
+      {section === "comments" && <InstagramCommentsWorkspace media={media} loadingMedia={mediaLoading} canManageComments={canManageComments} onConnect={onConnect} busy={busy}/>}
+      {section === "insights" && <div className="social-instagram-insights">
+        <div className="social-instagram-tools"><div><strong>Thống kê Instagram</strong><small>{insights?.account || account.displayName} · dữ liệu trực tiếp từ Meta</small></div><div><label>Khoảng thời gian<select value={days} onChange={(event) => setDays(Number(event.target.value))}><option value={7}>7 ngày</option><option value={30}>30 ngày</option><option value={90}>90 ngày</option></select></label><button type="button" className="social-button social-button-light" onClick={() => setInsightsRefreshKey((value) => value + 1)} disabled={insightsLoading}>{insightsLoading ? "Đang tải…" : "Làm mới"}</button></div></div>
+        {!canReadInsights ? <div className="social-permission-notice"><strong>Tài khoản chưa cấp quyền Insights trong token hiện tại.</strong><span>Cần <code>instagram_manage_insights</code>. Sau khi bật quyền trong Meta, kết nối lại Instagram để cập nhật quyền vào token.</span><button type="button" className="social-button social-button-light" onClick={onConnect}>Kết nối lại Instagram</button></div> : insightsError ? <div className="social-resource-panel state-error" role="alert"><strong>Không tải được Insights Instagram</strong><p>{insightsError}</p><button type="button" className="social-button social-button-light" onClick={() => setInsightsRefreshKey((value) => value + 1)}>Thử lại</button></div> : insightsLoading && !insights ? <div className="social-empty">Đang tải Insights Instagram…</div> : insights && !insights.insightsAvailable ? <div className="social-permission-notice"><strong>Meta chưa cấp quyền đọc Insights cho kết nối này.</strong><span>Cần <code>{insights.requiredScope || "instagram_manage_insights"}</code>. Kết nối lại sau khi bật quyền trong Meta.</span><button type="button" className="social-button social-button-light" onClick={onConnect}>Kết nối lại Instagram</button></div> : insights && <>
+          <div className="social-instagram-metrics">{metricRows.map(([key, label, description]) => <article key={key}><span>{label}</span><strong>{count(insights.metrics[key])}</strong><small>{description}</small></article>)}</div>
+          {insights.postsError && <div className="social-inline-warning">Tải được thống kê tài khoản nhưng chưa tải được thống kê từng bài ({insights.postsError}).</div>}
+          <section className="social-panel social-instagram-post-insights"><div><strong>Hiệu quả từng bài gần đây</strong><small>Tối đa 8 bài gần nhất có chỉ số Meta trả về.</small></div>{insights.posts.map((post) => <article key={post.id}><div className="social-instagram-post-title">{post.mediaUrl && <img src={post.mediaUrl} alt="" loading="lazy"/>}<span><strong>{post.caption || (post.mediaProductType === "REELS" ? "Reel" : "Bài viết")}</strong><small>{post.mediaProductType} · {formatDate(post.timestamp)}</small></span>{post.permalink && <a href={post.permalink} target="_blank" rel="noreferrer">Mở bài ↗</a>}</div><div className="social-instagram-post-metrics">{[["views", "Lượt xem"], ["reach", "Tiếp cận"], ["total_interactions", "Tương tác"], ["profile_visits", "Ghé hồ sơ"], ["follows", "Theo dõi"], ["saved", "Lượt lưu"]].map(([key, label]) => <span key={key}><small>{label}</small><strong>{count(post.metrics[key])}</strong></span>)}</div>{post.insightsError && <small className="social-instagram-insight-warning">Một số chỉ số của bài này không được Meta cung cấp ({post.insightsError}).</small>}</article>)}{!insights.posts.length && <p className="social-empty compact">Chưa có bài hoặc Reel có Insights trong khoảng thời gian này.</p>}</section>
+          <p className="social-instagram-note">Chỉ số là số Meta trả về. Dấu gạch nghĩa là API không cung cấp chỉ số đó; nó không được xem là 0.</p>
+        </>}
+      </div>}
+      {section === "permissions" && <section className="social-panel social-instagram-permissions"><div><span className="social-eyebrow">META OAUTH GRANTS</span><h3>Quyền đang có trong token</h3><p>Meta chỉ áp dụng quyền mới sau khi cấp lại đồng ý và kết nối lại tài khoản.</p></div><div className="social-instagram-permission-list">{permissionRows.map(([scope, label]) => { const granted = scopes.includes(scope); return <article key={scope} className={granted ? "granted" : "missing"}><span aria-hidden="true">{granted ? "✓" : "—"}</span><div><strong>{label}</strong><code>{scope}</code></div><b>{granted ? "Đã cấp" : "Chưa có trong token"}</b></article>; })}</div><div className="social-instagram-permission-actions"><p>{scopes.length ? `Meta trả về ${scopes.length} quyền cho kết nối này.` : "Chưa đọc được quyền của kết nối."} Inbox đọc hội thoại trực tiếp qua Conversations API, không lưu bản sao trong Cherylish. Webhook chỉ cần nếu muốn nhận cập nhật gần như tức thời; nút Làm mới vẫn đọc dữ liệu hiện tại từ Meta.</p><button type="button" className="social-button social-button-light" onClick={onConnect}>Cấp lại quyền Instagram</button></div></section>}
+    </>}
+  </section>;
+}
+
+function InstagramCommentsWorkspace({ media, loadingMedia, canManageComments, onConnect, busy }: { media: InstagramMedia[]; loadingMedia: boolean; canManageComments: boolean; onConnect: () => void; busy: boolean }) {
+  const [mediaId, setMediaId] = useState("");
+  const [comments, setComments] = useState<InstagramComment[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [replies, setReplies] = useState<Record<string, string>>({});
+  const currentMedia = media.find((item) => item.id === mediaId) || null;
+
+  useEffect(() => { if (!mediaId && media[0]?.id) setMediaId(media[0].id); }, [mediaId, media]);
+  const load = async (append = false) => {
+    if (!mediaId || !canManageComments) return;
+    setLoading(true); setError("");
+    try {
+      const query = append && cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const page = await request<InstagramCommentPage>(`/instagram/media/${encodeURIComponent(mediaId)}/comments${query}`);
+      setComments((old) => append ? [...old, ...page.items.filter((item) => !old.some((existing) => existing.id === item.id))] : page.items);
+      setCursor(page.nextCursor); setHasMore(page.hasMore);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không tải được bình luận Instagram."); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { setComments([]); setCursor(null); setHasMore(false); if (mediaId && canManageComments) void load(false); }, [mediaId, canManageComments]);
+
+  async function reply(commentId: string) {
+    const message = (replies[commentId] || "").trim();
+    if (!message || actionBusy) return;
+    setActionBusy(true); setError("");
+    try { await request(`/instagram/comments/${encodeURIComponent(commentId)}/replies`, "POST", { message }); setReplies((old) => ({ ...old, [commentId]: "" })); await load(false); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Không gửi được phản hồi."); }
+    finally { setActionBusy(false); }
+  }
+  async function setHidden(comment: InstagramComment) {
+    setActionBusy(true); setError("");
+    try { await request(`/instagram/comments/${encodeURIComponent(comment.id)}/visibility`, "PATCH", { hidden: !comment.hidden }); await load(false); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Không đổi được trạng thái bình luận."); }
+    finally { setActionBusy(false); }
+  }
+  async function remove(comment: InstagramComment) {
+    if (!window.confirm("Xóa bình luận này khỏi Instagram? Thao tác này không thể hoàn tác.")) return;
+    setActionBusy(true); setError("");
+    try { await request(`/instagram/comments/${encodeURIComponent(comment.id)}`, "DELETE"); setComments((old) => old.filter((item) => item.id !== comment.id)); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Không xóa được bình luận."); }
+    finally { setActionBusy(false); }
+  }
+
+  return <section className="social-panel social-instagram-comments"><div className="social-instagram-tools"><div><strong>Quản lý bình luận</strong><small>Đọc, trả lời công khai, ẩn/hiện hoặc xóa bình luận trên bài của tài khoản.</small></div><div><label>Bài viết<select value={mediaId} onChange={(event) => setMediaId(event.target.value)} disabled={!media.length}><option value="">Chọn bài viết</option>{media.map((item) => <option key={item.id} value={item.id}>{item.caption?.trim().slice(0, 65) || (item.media_type === "VIDEO" ? "Reel/Video" : "Bài viết")} · {formatDate(item.timestamp)}</option>)}</select></label><button type="button" className="social-button social-button-light" onClick={() => void load(false)} disabled={!mediaId || loading || !canManageComments}>{loading ? "Đang tải…" : "Làm mới"}</button></div></div>
+    {!canManageComments ? <div className="social-permission-notice"><strong>Chưa có quyền quản lý bình luận trong token này.</strong><span>Cần <code>instagram_manage_comments</code>. Bật quyền trong Meta, sau đó cấp lại quyền ở đây.</span><button type="button" className="social-button social-button-light" onClick={onConnect}>Kết nối lại Instagram</button></div> : !media.length && !loadingMedia ? <div className="social-empty compact">Chưa có bài đăng để xem bình luận. Làm mới thư viện Instagram trước.</div> : error ? <div className="social-resource-panel state-error" role="alert"><p>{error}</p><button type="button" className="social-button social-button-light" onClick={() => void load(false)}>Thử lại</button></div> : !mediaId || loadingMedia ? <div className="social-empty">Đang tải danh sách bài đăng…</div> : <>
+      {currentMedia && <div className="social-instagram-selected-post"><span>{currentMedia.media_type === "CAROUSEL_ALBUM" ? "Album" : currentMedia.media_type === "VIDEO" ? "Video/Reel" : "Ảnh"}</span><strong>{currentMedia.caption || "Không có caption"}</strong>{currentMedia.permalink && <a href={currentMedia.permalink} target="_blank" rel="noreferrer">Mở bài trên Instagram ↗</a>}</div>}
+      {loading && !comments.length ? <div className="social-empty">Đang tải bình luận từ Instagram…</div> : !comments.length ? <div className="social-empty compact">Không có bình luận trong kết quả API cho bài này.</div> : <div className="social-instagram-comment-list">{comments.map((comment) => <article key={comment.id} className={comment.hidden ? "hidden" : ""}><header><strong>{comment.username ? `@${comment.username}` : "Tài khoản Instagram"}</strong><time>{formatDate(comment.timestamp)}</time>{comment.hidden && <span className="social-instagram-hidden-badge">Đang ẩn</span>}</header><p>{comment.text || "(Bình luận không có nội dung văn bản)"}</p>{Boolean(comment.replies?.data?.length) && <div className="social-instagram-replies">{comment.replies?.data?.map((item) => <p key={item.id}><strong>{item.username ? `@${item.username}` : "Trả lời"}</strong> {item.text}</p>)}</div>}<form onSubmit={(event) => { event.preventDefault(); void reply(comment.id); }}><label><span className="sr-only">Trả lời bình luận của {comment.username || "khách"}</span><input value={replies[comment.id] || ""} onChange={(event) => setReplies((old) => ({ ...old, [comment.id]: event.target.value }))} maxLength={2200} placeholder="Trả lời công khai…"/></label><button type="submit" className="social-button social-button-light" disabled={actionBusy || busy || !(replies[comment.id] || "").trim()}>Trả lời</button></form><footer><span>{comment.like_count == null ? "" : `${comment.like_count.toLocaleString("vi-VN")} lượt thích`}</span><button type="button" className="social-text-button" onClick={() => void setHidden(comment)} disabled={actionBusy || busy}>{comment.hidden ? "Hiện lại" : "Ẩn"}</button><button type="button" className="social-text-button danger" onClick={() => void remove(comment)} disabled={actionBusy || busy}>Xóa</button></footer></article>)}</div>}
+      {hasMore && <div className="social-load-more"><button type="button" className="social-button social-button-light" onClick={() => void load(true)} disabled={loading}>{loading ? "Đang tải…" : "Tải bình luận cũ hơn"}</button></div>}
+    </>}
+  </section>;
+}
+
+function InstagramMessagesWorkspace({ account, onConnect }: { account: Account; onConnect: () => void }) {
+  const canManageMessages = account.scopes?.includes("instagram_manage_messages") === true;
+  const [items, setItems] = useState<InstagramConversation[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [selectedId, setSelectedId] = useState("");
+  const [detail, setDetail] = useState<InstagramConversationDetail | null>(null);
+  const [replyText, setReplyText] = useState("");
+  const [listLoading, setListLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [listError, setListError] = useState("");
+  const [detailError, setDetailError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [detailRefreshKey, setDetailRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (!canManageMessages) return;
+    let cancelled = false;
+    setListLoading(true); setListError("");
+    void request<InstagramConversationPage>("/instagram/conversations")
+      .then((page) => {
+        if (cancelled) return;
+        setItems(page.items);
+        setNextCursor(page.nextCursor);
+        setHasMore(page.hasMore);
+        setSelectedId((current) => current && page.items.some((item) => item.id === current) ? current : page.items[0]?.id || "");
+      })
+      .catch((error) => { if (!cancelled) setListError(error instanceof Error ? error.message : "Không tải được hội thoại Instagram."); })
+      .finally(() => { if (!cancelled) setListLoading(false); });
+    return () => { cancelled = true; };
+  }, [account.id, canManageMessages, refreshKey]);
+
+  useEffect(() => {
+    if (!selectedId || !canManageMessages) { setDetail(null); return; }
+    let cancelled = false;
+    setDetail(null); setReplyText(""); setDetailLoading(true); setDetailError("");
+    void request<InstagramConversationDetail>(`/instagram/conversations/${encodeURIComponent(selectedId)}`)
+      .then((result) => { if (!cancelled) setDetail(result); })
+      .catch((error) => { if (!cancelled) setDetailError(error instanceof Error ? error.message : "Không tải được tin nhắn Instagram."); })
+      .finally(() => { if (!cancelled) setDetailLoading(false); });
+    return () => { cancelled = true; };
+  }, [account.id, canManageMessages, selectedId, detailRefreshKey]);
+
+  async function loadOlder() {
+    if (!nextCursor || listLoading) return;
+    setListLoading(true); setListError("");
+    try {
+      const page = await request<InstagramConversationPage>(`/instagram/conversations?cursor=${encodeURIComponent(nextCursor)}`);
+      setItems((current) => [...current, ...page.items.filter((item) => !current.some((old) => old.id === item.id))]);
+      setNextCursor(page.nextCursor); setHasMore(page.hasMore);
+    } catch (error) { setListError(error instanceof Error ? error.message : "Không tải thêm được hội thoại."); }
+    finally { setListLoading(false); }
+  }
+
+  async function sendReply(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const message = replyText.trim();
+    if (!selectedId || !message || !detail?.replyAllowed || sending) return;
+    setSending(true); setDetailError("");
+    try {
+      await request(`/instagram/conversations/${encodeURIComponent(selectedId)}/replies`, "POST", { message });
+      setReplyText(""); setDetailRefreshKey((value) => value + 1); setRefreshKey((value) => value + 1);
+    } catch (error) { setDetailError(error instanceof Error ? error.message : "Không gửi được tin nhắn Instagram."); }
+    finally { setSending(false); }
+  }
+
+  return <section className="social-panel social-instagram-messages">
+    <div className="social-instagram-tools"><div><strong>Tin nhắn Instagram</strong><small>Đang tải trực tiếp từ Meta; hội thoại và tin nhắn không được lưu vào DB Cherylish.</small></div><button type="button" className="social-button social-button-light" onClick={() => { setRefreshKey((value) => value + 1); setDetailRefreshKey((value) => value + 1); }} disabled={listLoading || detailLoading}>{listLoading || detailLoading ? "Đang tải…" : "Làm mới"}</button></div>
+    {!canManageMessages ? <div className="social-permission-notice"><strong>Chưa có quyền đọc tin nhắn trong token Instagram.</strong><span>Cần <code>instagram_manage_messages</code>. Bật quyền trong Meta, bảo đảm tài khoản cho phép truy cập tin nhắn, rồi kết nối lại Instagram.</span><button type="button" className="social-button social-button-light" onClick={onConnect}>Kết nối lại Instagram</button></div> : <>
+      <div className="social-instagram-inbox">
+        <aside className="social-instagram-conversation-list" aria-label="Danh sách hội thoại Instagram">
+          {listError && <div className="social-resource-panel state-error" role="alert"><p>{listError}</p><button type="button" className="social-button social-button-light" onClick={() => setRefreshKey((value) => value + 1)}>Thử lại</button></div>}
+          {!listError && listLoading && !items.length && <div className="social-empty compact">Đang tải hội thoại từ Instagram…</div>}
+          {!listError && !listLoading && !items.length && <div className="social-empty compact">Chưa có hội thoại hoạt động được Meta trả về.</div>}
+          {items.map((item) => <button type="button" key={item.id} className={`social-instagram-conversation${selectedId === item.id ? " active" : ""}`} aria-pressed={selectedId === item.id} onClick={() => setSelectedId(item.id)}><strong>{detail?.id === item.id && detail.customer ? `@${detail.customer}` : `Hội thoại · ${item.id.slice(-8)}`}</strong><small>{formatInstagramDate(item.updated_time)}</small></button>)}
+          {hasMore && <button type="button" className="social-button social-button-light social-instagram-more" onClick={() => void loadOlder()} disabled={listLoading}>{listLoading ? "Đang tải…" : "Tải hội thoại cũ hơn"}</button>}
+        </aside>
+        <div className="social-instagram-conversation-detail" aria-live="polite">
+          {!selectedId ? <div className="social-empty">Chọn hội thoại để xem tin nhắn.</div> : detailLoading && !detail ? <div className="social-empty">Đang tải tin nhắn…</div> : detailError && !detail ? <div className="social-resource-panel state-error" role="alert"><p>{detailError}</p><button type="button" className="social-button social-button-light" onClick={() => setDetailRefreshKey((value) => value + 1)}>Thử lại</button></div> : detail ? <>
+            <header><div><strong>{detail.customer ? `@${detail.customer}` : "Hội thoại Instagram"}</strong><small>Cập nhật {formatInstagramDate(detail.updated_time)}</small></div><span className={detail.replyAllowed ? "social-instagram-window open" : "social-instagram-window closed"}>{detail.replyAllowed ? "Có thể trả lời" : "Ngoài cửa sổ trả lời"}</span></header>
+            <div className="social-instagram-message-list">{detail.messages.data.map((message) => { const ownMessage = message.from?.id === account.remoteAccountId; return <article key={message.id} className={ownMessage ? "outgoing" : "incoming"}><span>{ownMessage ? "Cherylish" : message.from?.username ? `@${message.from.username}` : "Khách"}</span><p>{message.message || "(Tin nhắn đính kèm không có nội dung văn bản)"}</p><time>{formatInstagramDate(message.created_time)}</time></article>; })}{!detail.messages.data.length && <div className="social-empty compact">Meta chưa trả tin nhắn trong hội thoại này.</div>}</div>
+            {detailError && <div className="social-inline-error" role="alert">{detailError}</div>}
+            {detail.replyAllowed ? <form className="social-instagram-reply" onSubmit={(event) => void sendReply(event)}><label><span className="sr-only">Trả lời tin nhắn Instagram</span><textarea value={replyText} onChange={(event) => setReplyText(event.target.value)} maxLength={1000} placeholder="Trả lời khách…"/></label><div><small>Chỉ trả lời hội thoại khách đã bắt đầu, trong vòng 24 giờ từ tin nhắn gần nhất của khách. {detail.replyWindowExpiresAt ? `Hạn hiện tại: ${formatDate(detail.replyWindowExpiresAt)}.` : ""}</small><button type="submit" className="social-button social-button-primary" disabled={sending || !replyText.trim()}>{sending ? "Đang gửi…" : "Gửi trả lời"}</button></div></form> : <p className="social-instagram-reply-note">Meta không cho phép gửi tin mới ra ngoài cửa sổ phản hồi. Khách cần nhắn lại để mở cửa sổ trả lời mới.</p>}
+          </> : null}
+        </div>
+      </div>
+    </>}
+  </section>;
+}
+
+function ThreadsWorkspace({ account, configured, missingConfig, onConnect, onCompose, onNotify, onManageAccounts, busy }: { account: Account | null; configured: boolean; missingConfig: string[]; onConnect: () => void; onCompose: () => void; onNotify: (message: string) => void; onManageAccounts: () => void; busy: boolean }) {
+  const [section, setSection] = useState<"posts" | "mentions" | "insights" | "discover">("posts");
+  const [items, setItems] = useState<ThreadsMedia[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [mentions, setMentions] = useState<ThreadsMedia[]>([]);
+  const [mentionCursor, setMentionCursor] = useState<string | null>(null);
+  const [mentionHasMore, setMentionHasMore] = useState(false);
+  const [insights, setInsights] = useState<ThreadsInsights | null>(null);
+  const [days, setDays] = useState(30);
+  const [searchMode, setSearchMode] = useState<"posts" | "profile">("posts");
+  const [searchText, setSearchText] = useState("");
+  const [searchItems, setSearchItems] = useState<ThreadsMedia[]>([]);
+  const [searchProfile, setSearchProfile] = useState<{ username: string; name: string | null; biography: string | null; pictureUrl: string | null } | null>(null);
+  const [replyPages, setReplyPages] = useState<Record<string, ThreadsReplyPage>>({});
+  const [replyTexts, setReplyTexts] = useState<Record<string, string>>({});
+  const [openReplies, setOpenReplies] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const hasScope = (scope: string) => Boolean(account?.scopes?.includes(scope));
+  const hasMissingScopes = Boolean(account?.missingScopes?.length);
+
+  useEffect(() => {
+    if (!account) return;
+    let cancelled = false;
+    setError("");
+    setLoading(true);
+    const load = async () => {
+      try {
+        if (section === "posts") {
+          const page = await request<ThreadsPage>("/threads/media");
+          if (!cancelled) { setItems(page.items); setNextCursor(page.nextCursor); setHasMore(page.hasMore); }
+        } else if (section === "mentions") {
+          const page = await request<ThreadsPage>("/threads/mentions");
+          if (!cancelled) { setMentions(page.items); setMentionCursor(page.nextCursor); setMentionHasMore(page.hasMore); }
+        } else if (section === "insights") {
+          const report = await request<ThreadsInsights>(`/threads/insights?days=${days}`);
+          if (!cancelled) setInsights(report);
+        }
+      } catch (caught) {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Không tải được dữ liệu Threads.");
+      } finally { if (!cancelled) setLoading(false); }
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [account?.id, section, days]);
+
+  async function loadMore(kind: "posts" | "mentions") {
+    const cursor = kind === "posts" ? nextCursor : mentionCursor;
+    if (!cursor) return;
+    setLoadingMore(true); setError("");
+    try {
+      const page = await request<ThreadsPage>(`/threads/${kind === "posts" ? "media" : "mentions"}?cursor=${encodeURIComponent(cursor)}`);
+      if (kind === "posts") { setItems((current) => [...current, ...page.items.filter((item) => !current.some((old) => old.id === item.id))]); setNextCursor(page.nextCursor); setHasMore(page.hasMore); }
+      else { setMentions((current) => [...current, ...page.items.filter((item) => !current.some((old) => old.id === item.id))]); setMentionCursor(page.nextCursor); setMentionHasMore(page.hasMore); }
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không tải thêm được dữ liệu Threads."); }
+    finally { setLoadingMore(false); }
+  }
+
+  async function refresh() {
+    if (!account) return;
+    setLoading(true); setError("");
+    try {
+      if (section === "posts") { const page = await request<ThreadsPage>("/threads/media"); setItems(page.items); setNextCursor(page.nextCursor); setHasMore(page.hasMore); }
+      else if (section === "mentions") { const page = await request<ThreadsPage>("/threads/mentions"); setMentions(page.items); setMentionCursor(page.nextCursor); setMentionHasMore(page.hasMore); }
+      else if (section === "insights") setInsights(await request<ThreadsInsights>(`/threads/insights?days=${days}`));
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không làm mới được dữ liệu Threads."); }
+    finally { setLoading(false); }
+  }
+
+  async function reloadReplies(mediaId: string) {
+    setReplyPages((current) => ({ ...current, [mediaId]: { items: [], nextCursor: null, hasMore: false, canManageReplies: false, canReply: false, loading: true } }));
+    try {
+      const page = await request<ThreadsReplyPage>(`/threads/media/${encodeURIComponent(mediaId)}/replies`);
+      setReplyPages((current) => ({ ...current, [mediaId]: page }));
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không đọc được phản hồi Threads."); setReplyPages((current) => { const next = { ...current }; delete next[mediaId]; return next; }); }
+  }
+
+  async function loadReplies(mediaId: string) {
+    setOpenReplies((current) => current === mediaId ? null : mediaId);
+    if (!replyPages[mediaId]) await reloadReplies(mediaId);
+  }
+
+  async function replyTo(mediaId: string) {
+    const text = replyTexts[mediaId]?.trim() || "";
+    if (!text || actionBusy) return;
+    setActionBusy(true); setError("");
+    try {
+      await request(`/threads/media/${encodeURIComponent(mediaId)}/replies`, "POST", { text });
+      setReplyTexts((current) => ({ ...current, [mediaId]: "" }));
+      await reloadReplies(mediaId);
+      onNotify("Đã gửi phản hồi lên Threads.");
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không gửi được phản hồi Threads."); }
+    finally { setActionBusy(false); }
+  }
+
+  async function hideReply(replyId: string, hidden: boolean) {
+    if (hidden && !window.confirm("Ẩn phản hồi này trên Threads?")) return;
+    setActionBusy(true); setError("");
+    try {
+      await request(`/threads/replies/${encodeURIComponent(replyId)}/visibility`, "PATCH", { hidden });
+      if (openReplies) await reloadReplies(openReplies);
+      onNotify(hidden ? "Đã ẩn phản hồi trên Threads." : "Đã hiện lại phản hồi trên Threads.");
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không cập nhật được phản hồi Threads."); }
+    finally { setActionBusy(false); }
+  }
+
+  async function deletePost(mediaId: string) {
+    if (!window.confirm("Xóa bài này khỏi Threads? Thao tác này xóa bài trực tiếp trên Threads và không thể hoàn tác.")) return;
+    setActionBusy(true); setError("");
+    try {
+      await request(`/threads/media/${encodeURIComponent(mediaId)}`, "DELETE");
+      setItems((current) => current.filter((item) => item.id !== mediaId));
+      onNotify("Đã xóa bài trên Threads.");
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không xóa được bài Threads."); }
+    finally { setActionBusy(false); }
+  }
+
+  async function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = searchText.trim();
+    if (!value) return;
+    setLoading(true); setError(""); setSearchItems([]); setSearchProfile(null);
+    try {
+      if (searchMode === "posts") {
+        const page = await request<ThreadsPage>(`/threads/search?q=${encodeURIComponent(value)}`);
+        setSearchItems(page.items);
+      } else {
+        const result = await request<{ profile: { username: string; name: string | null; biography: string | null; pictureUrl: string | null }; items: ThreadsMedia[] }>(`/threads/profile?username=${encodeURIComponent(value)}`);
+        setSearchProfile(result.profile); setSearchItems(result.items);
+      }
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Không tìm được nội dung Threads."); }
+    finally { setLoading(false); }
+  }
+
+  const count = (value?: number | null) => value == null ? "—" : value.toLocaleString("vi-VN");
+  const canReadReplies = hasScope("threads_read_replies") || hasScope("threads_manage_replies");
+  const canManageReplies = hasScope("threads_manage_replies");
+  const canReply = canManageReplies && hasScope("threads_content_publish");
+
+  function threadCard(item: ThreadsMedia, kind: "owned" | "mention" | "discovery" = "owned") {
+    const isOwned = kind === "owned";
+    const replies = replyPages[item.id];
+    const title = item.username ? `@${item.username}` : "Threads";
+    return <article className="social-thread-card" key={`${kind}-${item.id}`}>
+      <div className="social-thread-card-heading"><span className="social-platform-mark threads">@</span><div><strong>{title}</strong><small>{item.is_reply ? "Phản hồi" : item.media_type || "Bài viết"} · {formatDate(item.timestamp)}</small></div>{item.permalink && <a href={item.permalink} target="_blank" rel="noreferrer">Mở trên Threads ↗</a>}</div>
+      <p className="social-thread-copy">{item.text || "Bài viết không có nội dung văn bản."}</p>
+      {item.media_url && <div className="social-thread-media">{item.media_type?.toUpperCase().includes("VIDEO") ? <video src={item.media_url} controls preload="metadata" aria-label="Video trong bài Threads"/> : <a href={item.permalink || item.media_url} target="_blank" rel="noreferrer"><img src={item.media_url} alt="Ảnh trong bài Threads" loading="lazy"/></a>}</div>}
+      <div className="social-thread-actions">
+        {isOwned && canReadReplies && <button type="button" className="social-text-button" onClick={() => void loadReplies(item.id)} aria-expanded={openReplies === item.id}>{openReplies === item.id ? "Đóng phản hồi" : "Xem phản hồi"}</button>}
+        {!isOwned && canReply && <button type="button" className="social-text-button" onClick={() => { setSection("mentions"); setReplyTexts((current) => ({ ...current, [item.id]: current[item.id] || "" })); setOpenReplies(item.id); }}>Trả lời</button>}
+        {isOwned && account?.scopes?.includes("threads_delete") && <button type="button" className="social-text-button danger" onClick={() => void deletePost(item.id)} disabled={actionBusy}>Xóa bài</button>}
+      </div>
+      {openReplies === item.id && isOwned && <div className="social-thread-replies">
+        {!replies && <p>Đang tải phản hồi…</p>}
+        {replies?.loading && <p>Đang tải phản hồi…</p>}
+        {replies && !replies.loading && !replies.items.length && <p>Chưa có phản hồi trong kết quả Meta.</p>}
+        {replies?.items.map((reply) => <div className="social-thread-reply" key={reply.id}><div><strong>{reply.username ? `@${reply.username}` : "Tài khoản Threads"}</strong><time>{formatDate(reply.timestamp)}</time><p>{reply.text || "Phản hồi không có nội dung văn bản."}</p></div>{replies.canManageReplies && <button type="button" className="social-text-button danger" onClick={() => void hideReply(reply.id, true)} disabled={actionBusy}>Ẩn</button>}</div>)}
+        {replies?.canReply && <form className="social-thread-reply-form" onSubmit={(event) => { event.preventDefault(); void replyTo(item.id); }}><label><span className="sr-only">Phản hồi bài viết Threads</span><textarea value={replyTexts[item.id] || ""} onChange={(event) => setReplyTexts((current) => ({ ...current, [item.id]: event.target.value }))} maxLength={500} placeholder="Viết phản hồi…"/></label><button type="submit" className="social-button social-button-primary" disabled={actionBusy || !replyTexts[item.id]?.trim()}>{actionBusy ? "Đang gửi…" : "Gửi phản hồi"}</button></form>}
+      </div>}
+      {openReplies === item.id && kind === "mention" && canReply && <form className="social-thread-reply-form" onSubmit={(event) => { event.preventDefault(); void replyTo(item.id); }}><label><span className="sr-only">Trả lời bài viết nhắc đến Threads</span><textarea value={replyTexts[item.id] || ""} onChange={(event) => setReplyTexts((current) => ({ ...current, [item.id]: event.target.value }))} maxLength={500} placeholder="Viết phản hồi…"/></label><button type="submit" className="social-button social-button-primary" disabled={actionBusy || !replyTexts[item.id]?.trim()}>{actionBusy ? "Đang gửi…" : "Gửi phản hồi"}</button></form>}
+    </article>;
+  }
+
+  return <section className="social-threads-page">
+    <div className="social-panel social-threads-header"><div><span className="social-eyebrow">LIVE FROM THREADS</span><h2>Quản lý Threads</h2><p>Bài đăng, lượt nhắc, phản hồi và Insights được đọc trực tiếp qua API Threads; Cherylish không sao chép bài viết vào DB.</p>{account && <small>Đang dùng {account.displayName}{account.username ? ` · @${account.username}` : ""}</small>}</div><div className="social-heading-actions"><button type="button" className="social-button social-button-light" onClick={() => void refresh()} disabled={!account || loading || actionBusy}>{loading ? "Đang tải…" : "Làm mới"}</button><button type="button" className="social-button social-button-primary" onClick={onCompose} disabled={!account || busy}>+ Soạn bài</button></div></div>
+    {!account && <div className="social-panel social-threads-setup"><strong>{configured ? "Chọn tài khoản Threads" : "Threads chưa sẵn sàng"}</strong><p>{configured ? "Kết nối Threads rồi chọn tài khoản trong mục Tài khoản để xem và quản lý nội dung." : `Thiếu cấu hình máy chủ: ${missingConfig.join(", ") || "Threads OAuth"}.`}</p><div><button type="button" className="social-button social-button-light" onClick={onManageAccounts}>Quản lý tài khoản</button><button type="button" className="social-button social-button-primary" onClick={onConnect} disabled={!configured || busy}>{configured ? "Kết nối Threads" : "Chưa thể kết nối"}</button></div></div>}
+    {account && hasMissingScopes && <div className="social-permission-notice" role="status"><strong>Cần cấp quyền Threads mới</strong><span>Token hiện tại còn thiếu: {account.missingScopes?.join(", ")}. Bấm cấp lại quyền để bật đầy đủ tính năng; bài viết không bị xóa khi kết nối lại.</span><button type="button" className="social-button social-button-light" onClick={onConnect} disabled={!configured || busy}>Cấp quyền / kết nối lại</button></div>}
+    {account && <>
+      <nav className="social-threads-tabs" role="tablist" aria-label="Chức năng Threads">{([["posts", "Bài viết"], ["mentions", "Được nhắc đến"], ["insights", "Insights"], ["discover", "Khám phá"]] as const).map(([key, label]) => <button type="button" key={key} role="tab" aria-selected={section === key} className={section === key ? "active" : ""} onClick={() => { setError(""); setSection(key); }}>{label}</button>)}</nav>
+      {error && <div className="social-alert" role="alert"><span>!</span><p>{error}</p><button type="button" onClick={() => setError("")}>Đóng</button></div>}
+      {section === "posts" && <section className="social-threads-library"><div className="social-threads-section-heading"><div><h3>Bài viết của tài khoản</h3><p>Thư viện đọc trực tiếp từ Threads, không lưu bản sao.</p></div>{canManageReplies && <small>Đọc và quản lý replies</small>}</div>
+        {!hasScope("threads_basic") ? <PermissionMissing scope="threads_basic" onConnect={onConnect}/> : loading && !items.length ? <div className="social-empty">Đang tải bài viết Threads…</div> : !items.length ? <div className="social-empty">Không có bài viết Threads trong kết quả API.</div> : <div className="social-threads-grid">{items.map((item) => threadCard(item))}</div>}
+        {hasMore && <button type="button" className="social-button social-button-light" onClick={() => void loadMore("posts")} disabled={loadingMore}>{loadingMore ? "Đang tải…" : "Tải bài cũ hơn"}</button>}
+      </section>}
+      {section === "mentions" && <section className="social-threads-library"><div className="social-threads-section-heading"><div><h3>Bài viết nhắc đến tài khoản</h3><p>Mentions được Meta cung cấp qua quyền threads_manage_mentions.</p></div><button type="button" className="social-button social-button-light" onClick={() => void refresh()} disabled={loading}>{loading ? "Đang tải…" : "Làm mới"}</button></div>
+        {!hasScope("threads_manage_mentions") ? <PermissionMissing scope="threads_manage_mentions" onConnect={onConnect}/> : loading && !mentions.length ? <div className="social-empty">Đang tải mentions…</div> : !mentions.length ? <div className="social-empty">Không có bài viết nhắc đến tài khoản trong kết quả API.</div> : <div className="social-threads-grid">{mentions.map((item) => threadCard(item, "mention"))}</div>}
+        {mentionHasMore && <button type="button" className="social-button social-button-light" onClick={() => void loadMore("mentions")} disabled={loadingMore}>{loadingMore ? "Đang tải…" : "Tải thêm mentions"}</button>}
+      </section>}
+      {section === "insights" && <section className="social-threads-library"><div className="social-threads-section-heading"><div><h3>Hiệu quả Threads</h3><p>Chỉ số cấp tài khoản theo khoảng ngày; từng bài hiển thị tổng vòng đời do Meta trả về.</p></div><label className="social-filter-field"><span>Khoảng thời gian</span><select value={days} onChange={(event) => setDays(Number(event.target.value))}><option value={7}>7 ngày</option><option value={30}>30 ngày</option><option value={90}>90 ngày</option></select></label></div>
+        {!hasScope("threads_manage_insights") ? <PermissionMissing scope="threads_manage_insights" onConnect={onConnect}/> : loading && !insights ? <div className="social-empty">Đang tải Insights Threads…</div> : insights && !insights.insightsAvailable ? <PermissionMissing scope={insights.requiredScope || "threads_manage_insights"} onConnect={onConnect}/> : insights && <>
+          <div className="social-threads-metrics"><Metric label="Lượt xem hồ sơ" value={count(insights.metrics.views)} help="Số lần hồ sơ Threads được xem trong kỳ; không phải số lần bài xuất hiện trên feed."/><Metric label="Lượt nhấp liên kết" value={count(insights.metrics.clicks)} help="Lượt nhấp vào liên kết được chia sẻ trong bài Threads; không phải click link bio."/><Metric label="Người theo dõi" value={count(insights.metrics.followers_count)} help="Tổng số người theo dõi hiện tại, không phải số tăng trong kỳ."/><Metric label="Lượt thích" value={count(insights.metrics.likes)} help="Số lượt thích trong khoảng thời gian đã chọn."/><Metric label="Phản hồi" value={count(insights.metrics.replies)} help="Tổng phản hồi cấp tài khoản mà Meta trả trong kỳ."/><Metric label="Repost / trích dẫn" value={`${count(insights.metrics.reposts)} / ${count(insights.metrics.quotes)}`} help="Repost và bài trích dẫn được Meta trả riêng."/></div>
+          <div className="social-threads-section-heading"><div><h3>Bài gần đây và thống kê</h3><p>Lượt xem, thích, phản hồi, repost, trích dẫn và chia sẻ là tổng vòng đời theo bài.</p></div></div>
+          {insights.postsError && <div className="social-inline-warning">Không tải được danh sách bài Threads ({insights.postsError}); số liệu cấp tài khoản vẫn được hiển thị.</div>}
+          <div className="social-threads-grid">{insights.posts.map((post) => <article className="social-thread-card" key={post.id}><div className="social-thread-card-heading"><span className="social-platform-mark threads">@</span><div><strong>{post.mediaType || "Bài Threads"}</strong><small>{formatDate(post.timestamp)}</small></div>{post.permalink && <a href={post.permalink} target="_blank" rel="noreferrer">Mở bài ↗</a>}</div><p className="social-thread-copy">{post.text || "Bài viết không có nội dung văn bản."}</p><div className="social-thread-post-metrics">{[["Lượt xem", post.metrics.views], ["Thích", post.metrics.likes], ["Phản hồi", post.metrics.replies], ["Repost", post.metrics.reposts], ["Trích dẫn", post.metrics.quotes], ["Chia sẻ", post.metrics.shares]].map(([label, value]) => <span key={String(label)}><small>{label}</small><strong>{count(value as number | null)}</strong></span>)}</div>{post.insightsError && <small className="social-thread-insight-error">Meta chưa trả Insights bài này ({post.insightsError}); ô trống không được xem là 0.</small>}</article>)}</div>
+          <p className="social-thread-footnote">Dữ liệu được lấy trực tiếp từ Meta và không lưu vào DB Cherylish. Views cấp tài khoản là lượt xem hồ sơ; Views của bài là lượt xem riêng từng nội dung. Một số metric có thể trống nếu Meta không hỗ trợ cho bài hoặc thời điểm đó.</p>
+        </>}
+      </section>}
+      {section === "discover" && <section className="social-threads-library"><div className="social-threads-section-heading"><div><h3>Tìm nội dung công khai</h3><p>Tìm bài theo từ khóa hoặc xem bài công khai của một hồ sơ Threads.</p></div></div><form className="social-threads-search" onSubmit={(event) => void search(event)}><label><span>Tìm theo</span><select value={searchMode} onChange={(event) => setSearchMode(event.target.value as "posts" | "profile")}><option value="posts">Từ khóa bài viết</option><option value="profile">Tên người dùng</option></select></label><label className="social-wide"><span>{searchMode === "posts" ? "Từ khóa" : "Tên người dùng Threads"}</span><input value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder={searchMode === "posts" ? "Ví dụ: trang sức bạc" : "@threads"}/></label><button type="submit" className="social-button social-button-primary" disabled={loading || !searchText.trim()}>Tìm kiếm</button></form>
+        {searchMode === "posts" && !hasScope("threads_keyword_search") && <PermissionMissing scope="threads_keyword_search" onConnect={onConnect}/>}
+        {searchMode === "profile" && !hasScope("threads_profile_discovery") && <PermissionMissing scope="threads_profile_discovery" onConnect={onConnect}/>}
+        {searchProfile && <div className="social-thread-profile"><span className="social-platform-mark threads">@</span><div><strong>{searchProfile.name || `@${searchProfile.username}`}</strong><small>@{searchProfile.username}</small>{searchProfile.biography && <p>{searchProfile.biography}</p>}</div>{searchProfile.pictureUrl && <img src={searchProfile.pictureUrl} alt="Ảnh hồ sơ Threads"/>}</div>}
+        {searchItems.length > 0 ? <div className="social-threads-grid">{searchItems.map((item) => threadCard(item, "discovery"))}</div> : searchText.trim() && !loading && !error ? <div className="social-empty">Chưa có kết quả tìm kiếm để hiển thị.</div> : null}
+      </section>}
+    </>}
+  </section>;
+}
+
+function Metric({ label, value, help }: { label: string; value: string; help: string }) {
+  return <article className="social-threads-metric"><span>{label}</span><strong>{value}</strong><small>{help}</small></article>;
+}
+
+function PermissionMissing({ scope, onConnect }: { scope: string; onConnect: () => void }) {
+  return <div className="social-permission-notice" role="status"><strong>Chưa cấp quyền này cho token Threads</strong><span><code>{scope}</code> cần được chọn trong Meta. Sau đó kết nối lại Threads để token nhận quyền.</span><button type="button" className="social-button social-button-light" onClick={onConnect}>Cấp quyền / kết nối lại</button></div>;
 }
 
 function ResourcePanel({ state, error, onRetry, title }: { state: ResourceState; error: string; onRetry: () => Promise<void>; title: string }) {
