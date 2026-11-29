@@ -7,7 +7,13 @@ export type MetaPublishResult = { containerId?: string; mediaId: string; permali
 export type MetaReconciliationResult = { decision: "CONFIRMED_PUBLISHED" | "CONFIRMED_NOT_PUBLISHED" | "UNRESOLVED"; remoteId: string | null; permalink: string | null; publishedAt: Date | null; code: string };
 
 export class MetaRequestError extends Error {
-  constructor(readonly code: string, readonly retryable: boolean, readonly unknownOutcome = false, readonly reauthRequired = false) {
+  constructor(
+    readonly code: string,
+    readonly retryable: boolean,
+    readonly unknownOutcome = false,
+    readonly reauthRequired = false,
+    readonly diagnostics?: { message?: string; subcode?: number; type?: string; requestPath?: string; fbtraceId?: string },
+  ) {
     super(code);
   }
 }

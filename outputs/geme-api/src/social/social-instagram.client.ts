@@ -20,7 +20,7 @@ export function socialInstagramConfig() {
   return { configured: true as const, appId, appSecret, configId, redirectUri, graphVersion, returnUrl };
 }
 
-type InstagramReply<T> = T & { error?: { code?: number; message?: string }; error_message?: string; error_type?: string };
+type InstagramReply<T> = T & { error?: { code?: number; error_subcode?: number; message?: string; type?: string; fbtrace_id?: string }; error_message?: string; error_type?: string };
 type UnifiedAccount = { id: string; username?: string };
 
 export class SocialInstagramClient {
@@ -52,7 +52,9 @@ export class SocialInstagramClient {
     const businessId = business.client_business_id;
     if (!businessId) throw new MetaRequestError("INSTAGRAM_BUSINESS_ID_MISSING", false);
 
-    const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username", limit: "100" });
+    // Meta's assigned_instagram_accounts edge does not accept fields/limit
+    // parameters. Passing them causes Graph API error 100 after OAuth succeeds.
+    const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token);
     const accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
     if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
     const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
@@ -95,7 +97,7 @@ export class SocialInstagramClient {
   async reconcile(input: { instagramId: string; token: string; containerId: string | null; mediaId: string | null }) {
     if (!input.containerId && !input.mediaId) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "REMOTE_ID_MISSING" };
     try {
-      const accountReply = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", input.token, { fields: "id", limit: "100" });
+      const accountReply = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", input.token);
       if (!(accountReply.data || []).some((account) => account.id === input.instagramId)) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "INSTAGRAM_TARGET_MISMATCH" };
       if (input.mediaId) {
         const media = await this.graphGet<{ id?: string; permalink?: string; timestamp?: string }>(input.mediaId, input.token, { fields: "id,permalink,timestamp" });
@@ -141,7 +143,18 @@ export class SocialInstagramClient {
         const code = typeof result.error?.code === "number" ? `INSTAGRAM_GRAPH_${result.error.code}` : `INSTAGRAM_HTTP_${response.status}`;
         const reauthRequired = result.error?.code === 190;
         const unknownOutcome = publishing && response.status >= 500;
-        throw new MetaRequestError(code, response.status === 429 || (response.status >= 500 && !publishing), unknownOutcome, reauthRequired);
+        const rawMessage = result.error?.message || result.error_message;
+        const message = typeof rawMessage === "string"
+          ? rawMessage.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/(access_token|client_secret|code)=([^&\s]+)/gi, "$1=[redacted]").slice(0, 300)
+          : undefined;
+        const requestPath = url instanceof URL ? url.pathname : new URL(url).pathname;
+        throw new MetaRequestError(code, response.status === 429 || (response.status >= 500 && !publishing), unknownOutcome, reauthRequired, {
+          ...(message ? { message } : {}),
+          ...(typeof result.error?.error_subcode === "number" ? { subcode: result.error.error_subcode } : {}),
+          ...(typeof result.error?.type === "string" ? { type: result.error.type.slice(0, 80) } : {}),
+          requestPath,
+          ...(typeof result.error?.fbtrace_id === "string" ? { fbtraceId: result.error.fbtrace_id.slice(0, 100) } : {}),
+        });
       }
       return result;
     } catch (error) {

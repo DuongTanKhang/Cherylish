@@ -53,7 +53,7 @@ export class InstagramOAuthCallbackController {
       try { await this.social.completeInstagramOAuth(state, code.replace(/#_$/, "")); result = "success"; }
       catch (error) {
         const code = error instanceof MetaRequestError ? error.code : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
-        this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.callback_failed", code }));
+        this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.callback_failed", code, ...(error instanceof MetaRequestError && error.diagnostics ? { meta: error.diagnostics } : {}) }));
       }
     } else if (oauthError || errorReason) {
       this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.denied", code: "INSTAGRAM_OAUTH_DENIED" }));
