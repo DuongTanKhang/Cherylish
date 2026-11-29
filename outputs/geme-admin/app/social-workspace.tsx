@@ -574,7 +574,7 @@ function InstagramWorkspace({ account, configured, onConnect, onCompose, onManag
     if (section !== "insights" || !account || !canReadInsights) return;
     let cancelled = false;
     setInsightsLoading(true); setInsightsError("");
-    void request<InstagramInsights>(`/insights?days=${days}`, "GET", undefined, "/api/admin/marketing/instagram")
+    void request<InstagramInsights>(`/insights?days=${days}`, "GET", undefined, "/api/admin/admin/marketing/instagram")
       .then((result) => { if (!cancelled) setInsights(result); })
       .catch((error) => { if (!cancelled) setInsightsError(error instanceof Error ? error.message : "Không tải được Insights Instagram."); })
       .finally(() => { if (!cancelled) setInsightsLoading(false); });
