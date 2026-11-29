@@ -100,6 +100,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
   if (!token && !isPublicCallbackOrWebhook) return jsonError("Phiên quản trị đã hết hạn. Vui lòng đăng nhập lại.", 401);
 
   const targetUrl = buildAdminApiTarget(apiBaseUrl(), path, request.nextUrl.search);
+  const routePath = path.join("/");
   const headers = new Headers({ Accept: request.headers.get("accept") || "application/json" });
   if (token) headers.set("Authorization", `Bearer ${token}`);
   for (const name of ["content-type", "accept-language", "last-event-id", "idempotency-key", "x-hub-signature-256"]) {
@@ -112,7 +113,9 @@ async function proxy(request: NextRequest, context: RouteContext) {
     // Receipt creation can run a serializable transaction with a 60s DB timeout.
     // Let it finish and return its real result instead of aborting at the proxy's
     // generic 30s timeout while the database transaction is still in progress.
-    const timeoutMs = request.method === "POST" && path.join("/") === "inventory/receipts" ? 75_000 : 30_000;
+    const timeoutMs = routePath === "social/instagram/callback"
+      ? 120_000
+      : request.method === "POST" && routePath === "inventory/receipts" ? 75_000 : 30_000;
     const upstream = await fetch(targetUrl, {
       method: request.method,
       headers,
@@ -129,9 +132,14 @@ async function proxy(request: NextRequest, context: RouteContext) {
   } catch (error) {
     const requestId = crypto.randomUUID();
     const errorName = error instanceof Error ? error.name : "API_PROXY_ERROR";
-    const timedOut = errorName === "TimeoutError" || errorName === "AbortError";
+    const cause = error && typeof error === "object" && "cause" in error ? (error as { cause?: unknown }).cause : undefined;
+    const causeName = cause instanceof Error ? cause.name : undefined;
+    const causeCode = cause && typeof cause === "object" && "code" in cause && typeof (cause as { code?: unknown }).code === "string"
+      ? (cause as { code: string }).code.slice(0, 80)
+      : undefined;
+    const timedOut = errorName === "TimeoutError" || errorName === "AbortError" || causeName === "TimeoutError" || causeCode === "UND_ERR_CONNECT_TIMEOUT";
     const errorCode = timedOut ? "API_TIMEOUT" : "API_UNAVAILABLE";
-    console.error(JSON.stringify({ event: "admin_api_proxy_failed", requestId, method: request.method, path: path.join("/"), errorCode, errorName }));
+    console.error(JSON.stringify({ event: "admin_api_proxy_failed", requestId, method: request.method, path: routePath, errorCode, errorName, ...(causeName ? { causeName } : {}), ...(causeCode ? { causeCode } : {}) }));
     return jsonError(
       timedOut ? "API phản hồi quá thời gian. Vui lòng chờ một chút rồi thử lại." : "Không kết nối được API GEME. Vui lòng thử lại.",
       timedOut ? 504 : 502,

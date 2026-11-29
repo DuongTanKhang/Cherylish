@@ -5,9 +5,25 @@ import { resolveAdminPermissions } from "./admin-permissions";
 
 export const dynamic = "force-dynamic";
 
-export default async function Home() {
+type HomeProps = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+function loginUrlForOAuthReturn(searchParams: Record<string, string | string[] | undefined>) {
+  const query = new URLSearchParams();
+  for (const name of ["socialInstagram", "socialMeta", "socialFacebook", "socialThreads"] as const) {
+    const value = searchParams[name];
+    if (typeof value === "string" && (value === "success" || value === "error")) query.set(name, value);
+  }
+  const errorCode = searchParams.socialInstagramError;
+  if (typeof errorCode === "string" && /^[A-Z0-9_]{1,80}$/.test(errorCode)) query.set("socialInstagramError", errorCode);
+  if (!query.size) return "/login";
+  const returnTo = `/?${query.toString()}`;
+  return `/login?returnTo=${encodeURIComponent(returnTo)}`;
+}
+
+export default async function Home({ searchParams }: HomeProps) {
+  const loginUrl = loginUrlForOAuthReturn(await searchParams);
   const token = (await cookies()).get("geme_admin_session")?.value;
-  if (!token) redirect("/login");
+  if (!token) redirect(loginUrl);
 
   const apiBase = (process.env.GEME_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:4000/api/v1").replace(/\/+$/, "");
   let initialPermissions: string[] | undefined;
@@ -19,7 +35,7 @@ export default async function Home() {
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });
-    if (response.status === 401 || response.status === 403) redirect("/login");
+    if (response.status === 401 || response.status === 403) redirect(loginUrl);
     if (response.ok) {
       const identity: unknown = await response.json();
       if (identity && typeof identity === "object") {

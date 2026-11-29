@@ -35,6 +35,8 @@ export class SocialInstagramClient {
     url.searchParams.set("redirect_uri", this.config.redirectUri);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("state", state);
+    url.searchParams.set("display", "popup");
+    url.searchParams.set("override_default_response_type", "true");
     url.searchParams.set("prompt", "login");
     return url.toString();
   }
@@ -44,6 +46,9 @@ export class SocialInstagramClient {
     const tokenUrl = new URL(this.graph("oauth/access_token"));
     tokenUrl.searchParams.set("client_id", this.config.appId);
     tokenUrl.searchParams.set("client_secret", this.config.appSecret);
+    // Facebook Login for Business validates the code against the exact URI
+    // used by the authorization dialog. Keep it byte-for-byte identical.
+    tokenUrl.searchParams.set("redirect_uri", this.config.redirectUri);
     tokenUrl.searchParams.set("code", code);
     const tokenReply = await this.call<{ access_token?: string; token_type?: string; expires_in?: number }>(tokenUrl);
     if (!tokenReply.access_token) throw new MetaRequestError("INSTAGRAM_OAUTH_TOKEN_INVALID", false);
@@ -51,10 +56,7 @@ export class SocialInstagramClient {
     const business = await this.graphGet<{ client_business_id?: string }>("me", tokenReply.access_token, { fields: "client_business_id" });
     const businessId = business.client_business_id;
     if (!businessId) throw new MetaRequestError("INSTAGRAM_BUSINESS_ID_MISSING", false);
-
-    // Meta's assigned_instagram_accounts edge does not accept fields/limit
-    // parameters. Passing them causes Graph API error 100 after OAuth succeeds.
-    const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token);
+    const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username" });
     const accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
     if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
     const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
@@ -97,7 +99,7 @@ export class SocialInstagramClient {
   async reconcile(input: { instagramId: string; token: string; containerId: string | null; mediaId: string | null }) {
     if (!input.containerId && !input.mediaId) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "REMOTE_ID_MISSING" };
     try {
-      const accountReply = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", input.token);
+      const accountReply = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", input.token, { fields: "id,username" });
       if (!(accountReply.data || []).some((account) => account.id === input.instagramId)) return { decision: "UNRESOLVED" as const, remoteId: null, permalink: null, publishedAt: null, code: "INSTAGRAM_TARGET_MISMATCH" };
       if (input.mediaId) {
         const media = await this.graphGet<{ id?: string; permalink?: string; timestamp?: string }>(input.mediaId, input.token, { fields: "id,permalink,timestamp" });
@@ -114,11 +116,12 @@ export class SocialInstagramClient {
     }
   }
 
-  async adminReturnUrl(outcome: "success" | "error") {
+  async adminReturnUrl(outcome: "success" | "error", errorCode?: string) {
     const config = socialInstagramConfig();
     if (!config.configured) return "/";
     const url = new URL(config.returnUrl);
     url.searchParams.set("socialInstagram", outcome);
+    if (outcome === "error" && errorCode && /^[A-Z0-9_]{1,80}$/.test(errorCode)) url.searchParams.set("socialInstagramError", errorCode);
     return url.toString();
   }
 

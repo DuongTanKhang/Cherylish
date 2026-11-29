@@ -163,15 +163,17 @@ export default function SocialWorkspace() {
     const params = new URLSearchParams(window.location.search);
     const metaOutcome = params.get("socialMeta");
     const instagramOutcome = params.get("socialInstagram");
+    const instagramError = params.get("socialInstagramError");
     const facebookOutcome = params.get("socialFacebook");
     const threadsOutcome = params.get("socialThreads");
     const outcome = instagramOutcome || facebookOutcome || metaOutcome || threadsOutcome;
     if (outcome !== "success" && outcome !== "error") return;
     const provider = instagramOutcome ? "Instagram" : facebookOutcome || metaOutcome ? "Facebook" : "Threads";
-    setNotice(outcome === "success" ? `Đã kết nối ${provider}. Chọn tài khoản muốn sử dụng trong mục Tài khoản.` : `${provider} chưa kết nối được. Kiểm tra app, quyền, Redirect URI, tester role và log API.`);
+    setNotice(outcome === "success" ? `Đã kết nối ${provider}. Chọn tài khoản muốn sử dụng trong mục Tài khoản.` : `${provider} chưa kết nối được${instagramOutcome && instagramError ? ` · mã lỗi ${instagramError}` : ". Kiểm tra quyền ứng dụng và tester role"}.`);
     const url = new URL(window.location.href);
     url.searchParams.delete("socialMeta");
     url.searchParams.delete("socialInstagram");
+    url.searchParams.delete("socialInstagramError");
     url.searchParams.delete("socialFacebook");
     url.searchParams.delete("socialThreads");
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);

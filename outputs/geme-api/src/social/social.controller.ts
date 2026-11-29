@@ -49,16 +49,21 @@ export class InstagramOAuthCallbackController {
   @Get("callback")
   async callback(@Query("state") state: string, @Query("code") code: string, @Query("error") oauthError: string, @Query("error_reason") errorReason: string, @Res() response: RedirectResponse) {
     let result: "success" | "error" = "error";
+    let errorCode: string | undefined;
     if (!oauthError && !errorReason && state && code) {
       try { await this.social.completeInstagramOAuth(state, code.replace(/#_$/, "")); result = "success"; }
       catch (error) {
-        const code = error instanceof MetaRequestError ? error.code : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
-        this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.callback_failed", code, ...(error instanceof MetaRequestError && error.diagnostics ? { meta: error.diagnostics } : {}) }));
+        errorCode = error instanceof MetaRequestError ? error.code : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
+        this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.callback_failed", code: errorCode, ...(error instanceof MetaRequestError && error.diagnostics ? { meta: error.diagnostics } : {}) }));
       }
     } else if (oauthError || errorReason) {
-      this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.denied", code: "INSTAGRAM_OAUTH_DENIED" }));
+      errorCode = "INSTAGRAM_OAUTH_DENIED";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.denied", code: errorCode }));
+    } else {
+      errorCode = "INSTAGRAM_CALLBACK_PARAMETERS_MISSING";
+      this.logger.warn(JSON.stringify({ event: "social.instagram.oauth.callback_failed", code: errorCode }));
     }
-    return response.redirect(302, await this.social.instagramOAuthReturnUrl(result));
+    return response.redirect(302, await this.social.instagramOAuthReturnUrl(result, errorCode));
   }
 
   @Get("webhook")

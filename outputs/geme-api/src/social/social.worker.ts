@@ -8,7 +8,7 @@ import { redisConnectionOptions } from "../queue/redis-connection.js";
 import { approvedSnapshotHash, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, MetaRequestError, SocialMetaClient, type MetaPublishResult } from "./social-meta.client.js";
 import { SocialThreadsClient } from "./social-threads.client.js";
-import { SocialInstagramClient } from "./social-instagram.client.js";
+import { instagramScopes, SocialInstagramClient } from "./social-instagram.client.js";
 import { SOCIAL_PUBLISH_QUEUE, type SocialPublishPayload } from "./social.queue.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
@@ -64,7 +64,7 @@ async function publish(job: Job<SocialPublishPayload>) {
     if (!target.approvedPayloadHash || target.approvedPayloadHash !== currentHash || !target.post.approvedSnapshotHash || target.post.approvedSnapshotHash !== snapshotHash) return rejectTarget("APPROVAL_SNAPSHOT_STALE");
     if (!account.active || !account.selected || account.connection.status !== "ACTIVE" || account.accessTokenCiphertext === "DISCONNECTED") return rejectTarget("META_CONNECTION_INACTIVE");
     const requiredScopes = target.platform === "THREADS" ? ["threads_basic", "threads_content_publish"] : target.platform === "INSTAGRAM"
-      ? ["instagram_basic", "instagram_content_publish"]
+      ? instagramScopes
       : ["pages_show_list", "pages_read_engagement", "pages_manage_posts"];
     if (requiredScopes.some((scope) => !account.connection.scopes.includes(scope))) {
       return rejectTarget("META_PERMISSION_MISSING");

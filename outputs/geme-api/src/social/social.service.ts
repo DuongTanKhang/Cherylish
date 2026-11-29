@@ -63,7 +63,7 @@ export class SocialService {
     return { authorizationUrl: this.instagram.authorizationUrl(state), expiresInSeconds: 600 };
   }
 
-  async instagramOAuthReturnUrl(outcome: "success" | "error") { return this.instagram.adminReturnUrl(outcome); }
+  async instagramOAuthReturnUrl(outcome: "success" | "error", errorCode?: string) { return this.instagram.adminReturnUrl(outcome, errorCode); }
 
   async startThreadsOAuth(actor: AdminIdentity) {
     if (!socialThreadsConfig().configured) throw new ServiceUnavailableException("Threads OAuth chưa cấu hình đầy đủ ở server.");

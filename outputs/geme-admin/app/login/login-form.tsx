@@ -22,7 +22,9 @@ export default function AdminLoginForm() {
       });
       const result = await response.json().catch(() => ({})) as { message?: string };
       if (!response.ok) throw new Error(result.message || "Email hoặc mật khẩu không đúng.");
-      window.location.assign("/");
+      const candidate = new URLSearchParams(window.location.search).get("returnTo");
+      const next = candidate?.startsWith("/") ? new URL(candidate, window.location.origin) : new URL("/", window.location.origin);
+      window.location.assign(next.origin === window.location.origin ? `${next.pathname}${next.search}${next.hash}` : "/");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không đăng nhập được. Vui lòng thử lại.");
       setBusy(false);
