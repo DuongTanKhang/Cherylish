@@ -13,6 +13,21 @@ import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function normalizeThreadsOAuthState(value: unknown) {
+  if (typeof value !== "string") return "";
+  const state = value.trim();
+  // Threads' consent interstitial can round-trip OAuth query parameters as
+  // JSON string literals. Decode only a fully quoted string; the state is
+  // still checked against the one-time, expiring hash stored in the database.
+  if (state.startsWith('"') && state.endsWith('"')) {
+    try {
+      const decoded: unknown = JSON.parse(state);
+      if (typeof decoded === "string") return decoded;
+    } catch { /* Keep the original value so normal state validation rejects it. */ }
+  }
+  return state;
+}
+
 @Injectable()
 export class SocialService {
   private readonly logger = new Logger(SocialService.name);
@@ -152,7 +167,7 @@ export class SocialService {
   }
 
   async completeThreadsOAuth(stateInput: unknown, codeInput: unknown) {
-    const state = typeof stateInput === "string" ? stateInput.slice(0, 256) : "";
+    const state = normalizeThreadsOAuthState(stateInput).slice(0, 256);
     const code = typeof codeInput === "string" ? codeInput.slice(0, 4096) : "";
     if (!state || !code) throw new BadRequestException("Threads OAuth callback thiếu mã xác thực hoặc state.");
     const stateHash = createHash("sha256").update(state).digest("hex");
