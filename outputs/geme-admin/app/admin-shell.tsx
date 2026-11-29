@@ -128,7 +128,7 @@ const fieldDefs:Record<GeneralFormView,FieldDefinition[]>={products:[{key:'id',l
 
 export default function AdminShell({initialPermissions,initialRole,initialAdminId}:{initialPermissions?:string[];initialRole?:string;initialAdminId?:string}){
   const [view,setView]=useState<ViewKey>('overview');
-  useEffect(()=>{const url=new URL(window.location.href);const requested=url.searchParams.get('view') as ViewKey|null;if((requested==='shopee'||requested==='shopeeOrders')&&initialPermissions&&canOpenAdminView(initialPermissions,requested)){setView(requested);}if(requested){url.searchParams.delete('view');window.history.replaceState({},'',url.toString());}},[initialPermissions]);
+  useEffect(()=>{const url=new URL(window.location.href);const requested=url.searchParams.get('view') as ViewKey|null;if((requested==='shopee'||requested==='shopeeOrders'||requested==='gmail')&&initialPermissions&&canOpenAdminView(initialPermissions,requested)){setView(requested);}if(requested){url.searchParams.delete('view');window.history.replaceState({},'',url.toString());}},[initialPermissions]);
   const [data,setData]=useState<AdminData>({...seed,products:seed.products.filter((item)=>item.productType!=="Vật phẩm"),categories:seed.categories.filter((item)=>item.kind!=="Vật phẩm")});
   const [siteSettings,setSiteSettings]=useState<Record<string,any>>({storeName:'Cherylish',supportEmail:'',phone:'',address:''});
   const [blogCategories,setBlogCategories]=useState<string[]>([]);

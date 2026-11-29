@@ -55,7 +55,9 @@ async function login(request: NextRequest) {
     response.cookies.set(ADMIN_COOKIE, result.accessToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      sameSite: "strict",
+      // OAuth providers return through a top-level cross-site GET navigation.
+      // Lax keeps the Admin session available on that callback return.
+      sameSite: "lax",
       path: "/",
       maxAge: Math.min(SESSION_SECONDS, Math.max(60, Number(result.expiresIn) || SESSION_SECONDS)),
     });
@@ -71,7 +73,7 @@ async function logout(request: NextRequest) {
   response.cookies.set(ADMIN_COOKIE, "", {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
+    sameSite: "lax",
     path: "/",
     maxAge: 0,
   });

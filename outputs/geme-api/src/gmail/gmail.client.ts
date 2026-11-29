@@ -186,6 +186,7 @@ export class GmailClient {
 export function gmailCallbackReturnUrl(outcome: "connected" | "error" | "denied", config = gmailConfig()) {
   if (!config.adminReturnUrl || !validHttpsOrLocalUrl(config.adminReturnUrl)) return null;
   const target = new URL(config.adminReturnUrl);
+  target.searchParams.set("view", "gmail");
   target.searchParams.set("gmail", outcome);
   return target.toString();
 }
