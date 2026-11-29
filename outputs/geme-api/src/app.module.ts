@@ -11,8 +11,9 @@ import { AdminCalendarModule } from "./admin-calendar/admin-calendar.module.js";
 import { GmailModule } from "./gmail/gmail.module.js";
 import { MarketingModule } from "./marketing/marketing.module.js";
 import { SocialModule } from "./social/social.module.js";
+import { AdminNotificationsModule } from "./admin-notifications/admin-notifications.module.js";
 
 @Module({
-  imports: [ConfigModule.forRoot({ isGlobal: true }), PrismaModule, AdminAuthModule, AdminCalendarModule, GmailModule, MarketingModule, SocialModule, HealthModule, MaterialsModule, CommerceModule, AccountModule, ViettelPostModule],
+  imports: [ConfigModule.forRoot({ isGlobal: true }), PrismaModule, AdminAuthModule, AdminCalendarModule, AdminNotificationsModule, GmailModule, MarketingModule, SocialModule, HealthModule, MaterialsModule, CommerceModule, AccountModule, ViettelPostModule],
 })
 export class AppModule {}

@@ -576,13 +576,6 @@
 .materials-tabs button.active{border-color:#007a76;color:#25483f;font-weight:600}
 .materials-tabs span{padding:2px 7px;border-radius:99px;background:#edf2ef;color:#60776c;font-size:14px}
 .materials-layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;align-items:start;gap:16px}
-.sphere-stone-layout{display:grid;grid-template-columns:minmax(0,1fr) 330px;align-items:start;gap:16px}
-.sphere-stone-panel{min-width:0}
-.sphere-stone-help{margin:0 14px 12px;padding:11px 12px;border:1px solid #d8e7dd;border-radius:8px;background:#f7fbf8;color:#597064;font-size:12px;line-height:1.55}
-.sphere-stone-help strong{color:#2d5b43}
-.sphere-stone-group-row td{background:#f6faf7}
-.sphere-stone-child{padding-left:21px}
-.sphere-stone-editor label select{width:100%;min-height:38px;padding:8px 9px;border:1px solid #dce6df;border-radius:6px;background:#fff;color:#385146;font:inherit}
 .materials-table-panel,.materials-editor{overflow:hidden;border:1px solid #e7ece9;border-radius:9px;background:#fff;box-shadow:0 2px 9px #203a3010}
 .materials-toolbar{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:14px;border-bottom:1px solid #edf0ee;color:#84918a;font-size:15px}
 .materials-toolbar label{width:min(380px,100%);height:38px;display:flex;align-items:center;gap:9px;padding:0 11px;border:1px solid #e4eae7;border-radius:6px;color:#899690}
@@ -632,7 +625,7 @@
 .material-file-input{display:none!important}
 .material-remove-image{padding:2px 0;border:0;background:none;color:#a65b50;font-size:14px;cursor:pointer}
 .materials-actions button:disabled,.material-state:disabled{opacity:.5;cursor:wait}
-@media(max-width:850px){.materials-layout,.sphere-stone-layout{grid-template-columns:1fr}.materials-editor{grid-row:1}.materials-workspace{padding:16px}}
+@media(max-width:850px){.materials-layout{grid-template-columns:1fr}.materials-editor{grid-row:1}.materials-workspace{padding:16px}}
 
 /* Product gallery and explicit quality/size combinations */
 .product-image-item{position:relative;min-width:0}
