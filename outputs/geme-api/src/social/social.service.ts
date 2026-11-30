@@ -36,6 +36,7 @@ export class SocialService {
   private readonly meta = new SocialMetaClient();
   private readonly instagram = new SocialInstagramClient();
   private readonly threads = new SocialThreadsClient();
+  private readonly recentThreadsOAuthCallbacks = new Map<string, { expiresAt: number; promise: Promise<{ connected: boolean; connectionId: string; accountCount: number }> }>();
 
   constructor(private readonly prisma: PrismaService, private readonly media: MediaAssetsService, private readonly queue: SocialPublishQueue) {}
 
@@ -175,7 +176,24 @@ export class SocialService {
     const code = typeof codeInput === "string" ? codeInput.slice(0, 4096) : "";
     if (!state || !code) throw new BadRequestException("Threads OAuth callback thiếu mã xác thực hoặc state.");
     const stateHash = createHash("sha256").update(state).digest("hex");
-    const now = new Date();
+    const callbackKey = `${stateHash}:${createHash("sha256").update(code).digest("hex")}`;
+    const nowMs = Date.now();
+    for (const [key, entry] of this.recentThreadsOAuthCallbacks) {
+      if (entry.expiresAt <= nowMs) this.recentThreadsOAuthCallbacks.delete(key);
+    }
+    const recent = this.recentThreadsOAuthCallbacks.get(callbackKey);
+    if (recent && recent.expiresAt > nowMs) return recent.promise;
+    while (this.recentThreadsOAuthCallbacks.size >= 100) {
+      const oldest = this.recentThreadsOAuthCallbacks.keys().next().value;
+      if (!oldest) break;
+      this.recentThreadsOAuthCallbacks.delete(oldest);
+    }
+    const promise = this.completeThreadsOAuthOnce(stateHash, code, new Date(nowMs));
+    this.recentThreadsOAuthCallbacks.set(callbackKey, { expiresAt: nowMs + 2 * 60_000, promise });
+    return promise;
+  }
+
+  private async completeThreadsOAuthOnce(stateHash: string, code: string, now: Date) {
     const oauthState = await this.prisma.socialOAuthState.findUnique({ where: { stateHash }, select: { provider: true, expiresAt: true, consumedAt: true, adminId: true, admin: { select: { isActive: true, role: true } } } });
     if (!oauthState) throw new ConflictException("THREADS_OAUTH_STATE_NOT_FOUND");
     if (oauthState.provider !== "THREADS") throw new ConflictException("THREADS_OAUTH_STATE_PROVIDER_MISMATCH");

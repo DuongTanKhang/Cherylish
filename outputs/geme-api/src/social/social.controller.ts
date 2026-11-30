@@ -174,7 +174,11 @@ export class ThreadsOAuthCallbackController {
             : conflict.includes("ADMIN") ? "THREADS_OAUTH_ADMIN_INVALID"
               : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN");
         if (!/^[A-Z0-9_:-]{1,80}$/.test(errorCode)) errorCode = "THREADS_OAUTH_FAILED";
-        this.logger.warn(JSON.stringify({ event: "social.threads.oauth.callback_failed", code: errorCode }));
+        this.logger.warn(JSON.stringify({
+          event: "social.threads.oauth.callback_failed",
+          code: errorCode,
+          ...(error instanceof MetaRequestError && error.diagnostics ? { provider: error.diagnostics } : {}),
+        }));
       }
     } else if (oauthError) {
       errorCode = "THREADS_OAUTH_DENIED";

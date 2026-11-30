@@ -69,7 +69,8 @@ export function socialThreadsConfig() {
   return { configured: true as const, appId, appSecret, redirectUri, returnUrl, allowedOrigins, missingVariables };
 }
 
-type ThreadsResponse = { access_token?: string; user_id?: string; expires_in?: number; id?: string; username?: string; name?: string; error?: { code?: number } };
+type ThreadsGraphError = { code?: number; error_subcode?: number; message?: string; type?: string; fbtrace_id?: string };
+type ThreadsResponse = { access_token?: string; user_id?: string; expires_in?: number; id?: string; username?: string; name?: string; error?: ThreadsGraphError };
 
 function parseThreadsResponse<T>(body: string): T {
   // The token endpoint returns `user_id` as an unquoted JSON integer. Threads
@@ -96,7 +97,7 @@ export class SocialThreadsClient {
 
   async completeOAuth(code: string) {
     if (!this.config.configured) throw new Error("SOCIAL_THREADS_NOT_CONFIGURED");
-    const short = await this.call<ThreadsResponse>("https://graph.threads.com/oauth/access_token", "POST", {
+    const short = await this.oauthCall<ThreadsResponse>("SHORT_TOKEN", "https://graph.threads.com/oauth/access_token", "POST", {
       client_id: this.config.appId, client_secret: this.config.appSecret, code, grant_type: "authorization_code", redirect_uri: this.config.redirectUri,
     });
     if (!short.access_token || !short.user_id) throw new MetaRequestError("THREADS_OAUTH_RESPONSE_INVALID", false);
@@ -104,14 +105,14 @@ export class SocialThreadsClient {
     longUrl.searchParams.set("grant_type", "th_exchange_token");
     longUrl.searchParams.set("client_secret", this.config.appSecret);
     longUrl.searchParams.set("access_token", short.access_token);
-    const long = await this.call<ThreadsResponse>(longUrl, "GET");
+    const long = await this.oauthCall<ThreadsResponse>("LONG_TOKEN", longUrl, "GET");
     const token = long.access_token || short.access_token;
     const expiresIn = long.expires_in || short.expires_in || 3600;
-    const profile = await this.call<ThreadsResponse>(`${this.base}/me?fields=id,username,name`, "GET", undefined, token);
+    const profile = await this.oauthCall<ThreadsResponse>("PROFILE", `${this.base}/me?fields=id,username,name`, "GET", undefined, token);
     const tokenUserId = String(short.user_id);
     const profileUserId = typeof profile.id === "string" ? profile.id : "";
     if (!profileUserId || profileUserId !== tokenUserId) throw new MetaRequestError("THREADS_PROFILE_MISMATCH", false);
-    const grantedScopes = await this.debugTokenScopes(token);
+    const grantedScopes = await this.debugTokenScopes(token, profileUserId);
     if (!grantedScopes.includes(threadsScope.basic)) throw new MetaRequestError("THREADS_BASIC_PERMISSION_MISSING", false);
     const username = profile.username || "";
     return {
@@ -124,16 +125,28 @@ export class SocialThreadsClient {
     };
   }
 
-  private async debugTokenScopes(token: string) {
+  private async debugTokenScopes(token: string, expectedUserId: string) {
     if (!this.config.configured) throw new MetaRequestError("THREADS_APP_CONFIG_MISSING", false);
-    const debug = await this.call<{ data?: { app_id?: string; is_valid?: boolean; scopes?: string[]; granular_scopes?: Array<{ scope?: string }> }; error?: { code?: number } }>(
-      "https://graph.facebook.com/debug_token",
+    const debug = await this.oauthCall<{ data?: { user_id?: string; is_valid?: boolean; scopes?: string[]; granular_scopes?: Array<{ scope?: string }> } & ThreadsGraphError; error?: ThreadsGraphError }>(
+      "DEBUG_TOKEN",
+      "https://graph.threads.com/debug_token",
       "GET",
-      { input_token: token, access_token: `${this.config.appId}|${this.config.appSecret}` },
+      { input_token: token },
+      token,
     );
-    if (!debug.data?.is_valid || debug.data.app_id !== this.config.appId) throw new MetaRequestError("THREADS_TOKEN_DEBUG_INVALID", false);
+    if (!debug.data?.is_valid || debug.data.user_id !== expectedUserId) throw new MetaRequestError("THREADS_TOKEN_DEBUG_INVALID", false);
     const granted = new Set([...(debug.data.scopes || []), ...(debug.data.granular_scopes || []).map((item) => item.scope || "")]);
     return threadsScopes.filter((scope) => granted.has(scope));
+  }
+
+  private async oauthCall<T extends { error?: ThreadsGraphError }>(stage: "SHORT_TOKEN" | "LONG_TOKEN" | "PROFILE" | "DEBUG_TOKEN", target: string | URL, method: "GET" | "POST", parameters?: Record<string, string>, token?: string) {
+    try {
+      return await this.call<T>(target, method, parameters, token);
+    } catch (error) {
+      if (!(error instanceof MetaRequestError)) throw error;
+      const providerCode = error.code.startsWith("THREADS_") ? error.code.slice("THREADS_".length) : error.code;
+      throw new MetaRequestError(`THREADS_OAUTH_${stage}_${providerCode}`, error.retryable, error.unknownOutcome, error.reauthRequired, error.diagnostics);
+    }
   }
 
   async refreshToken(token: string) {
@@ -258,7 +271,7 @@ export class SocialThreadsClient {
     return { items, nextCursor, hasMore: Boolean(nextCursor || page.paging?.next) };
   }
 
-  private async call<T extends { error?: { code?: number } }>(target: string | URL, method: "GET" | "POST" | "DELETE", parameters?: Record<string, string>, token?: string, publishing = false): Promise<T> {
+  private async call<T extends { error?: ThreadsGraphError }>(target: string | URL, method: "GET" | "POST" | "DELETE", parameters?: Record<string, string>, token?: string, publishing = false): Promise<T> {
     const url = new URL(target);
     const body = method === "POST" ? new URLSearchParams({ ...(parameters || {}), ...(token ? { access_token: token } : {}) }) : undefined;
     if (method !== "POST") {
@@ -278,7 +291,15 @@ export class SocialThreadsClient {
       if (!response.ok || result.error) {
         const code = typeof result.error?.code === "number" ? `THREADS_GRAPH_${result.error.code}` : `THREADS_HTTP_${response.status}`;
         const reauth = result.error?.code === 190 || response.status === 401;
-        throw new MetaRequestError(code, response.status === 429 || response.status >= 500, publishing && response.status >= 500, reauth);
+        const providerMessage = typeof result.error?.message === "string" ? result.error.message.slice(0, 240) : undefined;
+        const diagnostics = {
+          ...(providerMessage ? { message: providerMessage } : {}),
+          ...(typeof result.error?.error_subcode === "number" ? { subcode: result.error.error_subcode } : {}),
+          ...(typeof result.error?.type === "string" ? { type: result.error.type } : {}),
+          requestPath: `${url.host}${url.pathname}`,
+          ...(typeof result.error?.fbtrace_id === "string" ? { fbtraceId: result.error.fbtrace_id } : {}),
+        };
+        throw new MetaRequestError(code, response.status === 429 || response.status >= 500, publishing && response.status >= 500, reauth, diagnostics);
       }
       return result;
     } catch (error) {
