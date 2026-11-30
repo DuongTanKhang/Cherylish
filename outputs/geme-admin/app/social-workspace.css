@@ -424,10 +424,19 @@
 .social-thread-profile p { margin: 4px 0 0; color: #56675d; white-space: pre-wrap; }
 .social-thread-profile > img { width: 48px; height: 48px; margin-left: auto; border-radius: 50%; object-fit: cover; }
 .social-threads-library > .social-button { justify-self: start; }
+.social-thread-permission-list { display: grid; gap: 9px; }
+.social-thread-permission { display: flex; justify-content: space-between; align-items: center; gap: 14px; min-width: 0; padding: 13px 14px; border: 1px solid #e3eae5; border-radius: 9px; background: #fff; }
+.social-thread-permission > div { display: grid; gap: 4px; min-width: 0; }
+.social-thread-permission strong { color: #34483c; }
+.social-thread-permission code { color: #76847b; font-size: 12px; overflow-wrap: anywhere; }
+.social-thread-permission small, .social-thread-permissions-note { color: #7a877f; line-height: 1.45; }
+.social-thread-permissions-note { margin: 0; font-size: 13px; }
 
 @media (max-width: 700px) {
   .social-threads-header { flex-direction: column; padding: 15px; }
   .social-threads-header .social-heading-actions { width: 100%; }
+  .social-thread-permission { align-items: flex-start; flex-direction: column; }
+  .social-thread-permission .social-account-state { max-width: none; }
   .social-threads-header .social-heading-actions button { flex: 1; }
   .social-threads-library { padding: 13px; }
   .social-threads-search { grid-template-columns: minmax(0, 1fr); }

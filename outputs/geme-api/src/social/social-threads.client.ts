@@ -71,6 +71,14 @@ export function socialThreadsConfig() {
 
 type ThreadsResponse = { access_token?: string; user_id?: string; expires_in?: number; id?: string; username?: string; name?: string; error?: { code?: number } };
 
+function parseThreadsResponse<T>(body: string): T {
+  // The token endpoint returns `user_id` as an unquoted JSON integer. Threads
+  // IDs exceed Number.MAX_SAFE_INTEGER, so preserve the digits before JSON.parse
+  // rather than silently rounding them as a JavaScript number.
+  const exactIds = body.replace(/(^|[{,]\s*)("(?:user_id|id)"\s*:\s*)(\d{16,})(?=\s*[,}])/g, (_match, prefix: string, key: string, value: string) => `${prefix}${key}"${value}"`);
+  return JSON.parse(exactIds) as T;
+}
+
 export class SocialThreadsClient {
   private readonly config = socialThreadsConfig();
   private readonly base = "https://graph.threads.com/v1.0";
@@ -100,13 +108,15 @@ export class SocialThreadsClient {
     const token = long.access_token || short.access_token;
     const expiresIn = long.expires_in || short.expires_in || 3600;
     const profile = await this.call<ThreadsResponse>(`${this.base}/me?fields=id,username,name`, "GET", undefined, token);
-    if (!profile.id || profile.id !== short.user_id) throw new MetaRequestError("THREADS_PROFILE_MISMATCH", false);
+    const tokenUserId = String(short.user_id);
+    const profileUserId = typeof profile.id === "string" ? profile.id : "";
+    if (!profileUserId || profileUserId !== tokenUserId) throw new MetaRequestError("THREADS_PROFILE_MISMATCH", false);
     const grantedScopes = await this.debugTokenScopes(token);
     if (!grantedScopes.includes(threadsScope.basic)) throw new MetaRequestError("THREADS_BASIC_PERMISSION_MISSING", false);
     const username = profile.username || "";
     return {
-      userId: profile.id,
-      displayName: (username ? `@${username}` : profile.name || `Threads ${profile.id}`).slice(0, 180),
+      userId: profileUserId,
+      displayName: (username ? `@${username}` : profile.name || `Threads ${profileUserId}`).slice(0, 180),
       username: username || null,
       token,
       expiresAt: new Date(Date.now() + Number(expiresIn) * 1000),
@@ -261,7 +271,10 @@ export class SocialThreadsClient {
         headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
         ...(body ? { body } : {}), cache: "no-store", signal: AbortSignal.timeout(40_000),
       });
-      const result = await response.json().catch(() => ({})) as T;
+      const bodyText = await response.text();
+      let result: T;
+      try { result = parseThreadsResponse<T>(bodyText); }
+      catch { result = {} as T; }
       if (!response.ok || result.error) {
         const code = typeof result.error?.code === "number" ? `THREADS_GRAPH_${result.error.code}` : `THREADS_HTTP_${response.status}`;
         const reauth = result.error?.code === 190 || response.status === 401;

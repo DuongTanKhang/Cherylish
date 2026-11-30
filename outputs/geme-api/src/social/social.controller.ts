@@ -167,11 +167,12 @@ export class ThreadsOAuthCallbackController {
     if (!oauthError && state && code) {
       try { await this.social.completeThreadsOAuth(state, code); result = "success"; errorCode = ""; }
       catch (error) {
-        const conflict = error instanceof HttpException && error.getStatus() === 409 ? error.message.toLowerCase() : "";
+        const conflict = error instanceof HttpException && error.getStatus() === 409 ? error.message.toUpperCase() : "";
+        const stateError = conflict.match(/THREADS_OAUTH_STATE_[A-Z_]+/)?.[0];
         errorCode = error instanceof MetaRequestError ? error.code
-          : conflict.includes("state") ? "THREADS_OAUTH_STATE_INVALID"
-            : conflict.includes("admin") ? "THREADS_OAUTH_ADMIN_INVALID"
-              : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN";
+          : stateError || (conflict.includes("STATE") ? "THREADS_OAUTH_STATE_INVALID"
+            : conflict.includes("ADMIN") ? "THREADS_OAUTH_ADMIN_INVALID"
+              : error instanceof HttpException ? `HTTP_${error.getStatus()}` : error instanceof Error ? error.name : "UNKNOWN");
         if (!/^[A-Z0-9_:-]{1,80}$/.test(errorCode)) errorCode = "THREADS_OAUTH_FAILED";
         this.logger.warn(JSON.stringify({ event: "social.threads.oauth.callback_failed", code: errorCode }));
       }

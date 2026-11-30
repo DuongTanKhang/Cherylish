@@ -14,18 +14,20 @@ import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function normalizeThreadsOAuthState(value: unknown) {
-  if (typeof value !== "string") return "";
-  const state = value.trim();
-  // Threads' consent interstitial can round-trip OAuth query parameters as
-  // JSON string literals. Decode only a fully quoted string; the state is
-  // still checked against the one-time, expiring hash stored in the database.
-  if (state.startsWith('"') && state.endsWith('"')) {
+  let candidate = Array.isArray(value) && value.length === 1 ? value[0] : value;
+  if (typeof candidate !== "string") return "";
+  let state = candidate.trim();
+  // Threads' consent interstitial can round-trip query parameters as nested
+  // JSON string literals. Decode only quoted strings, then validate the
+  // resulting nonce against the one-time hash stored by this server.
+  for (let attempt = 0; attempt < 3 && state.startsWith('"') && state.endsWith('"'); attempt += 1) {
     try {
       const decoded: unknown = JSON.parse(state);
-      if (typeof decoded === "string") return decoded;
-    } catch { /* Keep the original value so normal state validation rejects it. */ }
+      if (typeof decoded !== "string") break;
+      state = decoded.trim();
+    } catch { break; }
   }
-  return state;
+  return state.slice(0, 256);
 }
 
 @Injectable()
@@ -169,15 +171,18 @@ export class SocialService {
   }
 
   async completeThreadsOAuth(stateInput: unknown, codeInput: unknown) {
-    const state = normalizeThreadsOAuthState(stateInput).slice(0, 256);
+    const state = normalizeThreadsOAuthState(stateInput);
     const code = typeof codeInput === "string" ? codeInput.slice(0, 4096) : "";
     if (!state || !code) throw new BadRequestException("Threads OAuth callback thiếu mã xác thực hoặc state.");
     const stateHash = createHash("sha256").update(state).digest("hex");
     const now = new Date();
+    const oauthState = await this.prisma.socialOAuthState.findUnique({ where: { stateHash }, select: { provider: true, expiresAt: true, consumedAt: true, adminId: true, admin: { select: { isActive: true, role: true } } } });
+    if (!oauthState) throw new ConflictException("THREADS_OAUTH_STATE_NOT_FOUND");
+    if (oauthState.provider !== "THREADS") throw new ConflictException("THREADS_OAUTH_STATE_PROVIDER_MISMATCH");
+    if (oauthState.expiresAt <= now) throw new ConflictException("THREADS_OAUTH_STATE_EXPIRED");
+    if (oauthState.consumedAt) throw new ConflictException("THREADS_OAUTH_STATE_ALREADY_USED");
     const consumed = await this.prisma.socialOAuthState.updateMany({ where: { stateHash, provider: "THREADS", consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
-    if (consumed.count !== 1) throw new ConflictException("Threads OAuth state đã hết hạn hoặc đã được sử dụng. Hãy bắt đầu kết nối lại.");
-    const oauthState = await this.prisma.socialOAuthState.findUnique({ where: { stateHash }, select: { adminId: true, admin: { select: { isActive: true, role: true } } } });
-    if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Threads OAuth.");
+    if (consumed.count !== 1) throw new ConflictException("THREADS_OAUTH_STATE_ALREADY_USED");
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.threads.completeOAuth(code);
     const remoteKey = `threads:${result.userId}`;
