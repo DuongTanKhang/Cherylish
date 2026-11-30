@@ -69,7 +69,10 @@ export class SocialInstagramClient {
     const accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
     if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
     const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
-    const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token).catch(() => ({ data: [] }));
+    // Do not turn a failed permission inspection into an apparently valid token
+    // with zero granted scopes. The Admin would then show every feature as
+    // ungranted and hide the actual Meta error needed to repair the connection.
+    const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token);
     const grantedScopes = (grantedPermissions.data || [])
       .filter((permission) => permission.status === "granted" && permission.permission?.startsWith("instagram_"))
       .map((permission) => permission.permission!);
