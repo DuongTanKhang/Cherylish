@@ -42,7 +42,7 @@ type ThreadsPost = {
 };
 
 type ThreadsPage = { data?: ThreadsPost[]; paging?: { cursors?: { after?: string }; next?: string } };
-type ThreadsInsightsResponse = { data?: Array<{ name?: string; period?: string; total_value?: { value?: number }; values?: Array<{ value?: number }> }> };
+type ThreadsInsightsResponse = { data?: Array<{ name?: string; period?: string; total_value?: { value?: number }; values?: Array<{ value?: number }>; link_total_values?: Array<{ value?: number; link_url?: string }> }> };
 
 export function socialThreadsConfig() {
   const appId = process.env.SOCIAL_THREADS_APP_ID?.trim() || "";

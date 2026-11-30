@@ -65,7 +65,7 @@ export class InstagramMarketingController {
 
   @Get("insights")
   @RequireAdminPermissions("social.read")
-  insights(@Req() request: AdminRequest, @Query("days") days?: string) { return this.social.instagramMarketingInsights(request.adminIdentity, days); }
+  insights(@Req() request: AdminRequest, @Query("days") days?: string, @Query("includePosts") includePosts?: string) { return this.social.instagramMarketingInsights(request.adminIdentity, days, includePosts !== "false"); }
 }
 
 @Controller("admin/marketing/threads")
@@ -75,7 +75,7 @@ export class ThreadsMarketingController {
 
   @Get("insights")
   @RequireAdminPermissions("marketing.read")
-  insights(@Req() request: AdminRequest, @Query("days") days?: string) { return this.social.threadsMarketingInsights(request.adminIdentity, days); }
+  insights(@Req() request: AdminRequest, @Query("days") days?: string, @Query("includePosts") includePosts?: string) { return this.social.threadsMarketingInsights(request.adminIdentity, days, includePosts !== "false"); }
 }
 
 @Controller("social/instagram")

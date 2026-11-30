@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import styles from "./marketing-workspace.module.css";
+import MarketingSocialReport, { type MarketingSocialReport as SocialReport, type MarketingSocialTab } from "./marketing-social-report";
 
-type Props = { request: (path: string, method?: string, body?: unknown) => Promise<any>; canManage: boolean; onOpenInstagram: () => void };
+type Props = { request: (path: string, method?: string, body?: unknown) => Promise<any>; canManage: boolean; canReadInstagram: boolean; onOpenInstagram: () => void; onOpenThreads: () => void };
 type Row = { source: string; medium?: string; campaign?: string; sessions: number; signups: number; paidOrders: number; paidRevenue: number; spend: number; cpa: number | null; conversionRate: number; pageViews?: number };
 type Overview = { from: string; to: string; totals: { sessions: number; visitors: number; pageViews: number; signups: number; paidOrders: number; paidVisitors: number; spend: number; cpa: number | null; visitorToPaid: number; paidRevenue: number }; funnel: Array<{ key: string; label: string; count: number }>; channels: Row[]; campaigns: Row[]; cohorts: Array<{ cohort: string; size: number; months: Array<number | null> }>; spends: Array<{ id: string; spentOn: string; source: string; campaign: string; amount: number; note?: string | null }> };
 
@@ -14,33 +15,92 @@ const percent = (value: number | null | undefined) => value == null ? "—" : `$
 const localDateInput = () => { const date = new Date(); date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 10); };
 const empty: Overview = { from: "", to: "", totals: { sessions: 0, visitors: 0, pageViews: 0, signups: 0, paidOrders: 0, paidVisitors: 0, spend: 0, cpa: null, visitorToPaid: 0, paidRevenue: 0 }, funnel: [], channels: [], campaigns: [], cohorts: [], spends: [] };
 
-export default function MarketingWorkspace({ request, canManage, onOpenInstagram }: Props) {
+export default function MarketingWorkspace({ request, canManage, canReadInstagram, onOpenInstagram, onOpenThreads }: Props) {
 
+  const [activeTab, setActiveTab] = useState<MarketingSocialTab | "website">("overview");
   const [days, setDays] = useState(30);
   const [data, setData] = useState<Overview>(empty);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [instagramReport, setInstagramReport] = useState<SocialReport | null>(null);
+  const [instagramLoading, setInstagramLoading] = useState(false);
+  const [instagramError, setInstagramError] = useState("");
+  const [threadsReport, setThreadsReport] = useState<SocialReport | null>(null);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [threadsError, setThreadsError] = useState("");
+  const websiteRequestId = useRef(0);
+  const instagramRequestId = useRef(0);
+  const threadsRequestId = useRef(0);
 
 
 
   const [form, setForm] = useState({ spentOn: localDateInput(), source: "Facebook", campaign: "", amount: "", note: "" });
 
   const load = useCallback(async () => {
+    const requestId = ++websiteRequestId.current;
     setLoading(true);
     setError("");
     try {
       const to = new Date();
       const from = new Date(to.getTime() - days * 86400000);
       const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
-      setData(await request(`admin/marketing/overview?${query}`) as Overview);
+      const result = await request(`admin/marketing/overview?${query}`) as Overview;
+      if (requestId === websiteRequestId.current) setData(result);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Không tải được báo cáo Marketing.");
-    } finally { setLoading(false); }
+      if (requestId === websiteRequestId.current) setError(caught instanceof Error ? caught.message : "Không tải được báo cáo Marketing.");
+    } finally { if (requestId === websiteRequestId.current) setLoading(false); }
   }, [days, request]);
+
+  const loadInstagram = useCallback(async (includePosts: boolean) => {
+    const requestId = ++instagramRequestId.current;
+    if (!canReadInstagram) {
+      setInstagramLoading(false);
+      setInstagramError("");
+      setInstagramReport(null);
+      return;
+    }
+    setInstagramLoading(true);
+    setInstagramError("");
+    setInstagramReport(null);
+    try {
+      const query = new URLSearchParams({ days: String(days), includePosts: String(includePosts) });
+      const result = await request(`admin/marketing/instagram/insights?${query}`) as SocialReport;
+      if (requestId === instagramRequestId.current) setInstagramReport(result);
+    } catch (caught) {
+      if (requestId === instagramRequestId.current) setInstagramError(caught instanceof Error ? caught.message : "Không tải được Insights Instagram.");
+    } finally { if (requestId === instagramRequestId.current) setInstagramLoading(false); }
+  }, [canReadInstagram, days, request]);
+
+  const loadThreads = useCallback(async (includePosts: boolean) => {
+    const requestId = ++threadsRequestId.current;
+    setThreadsLoading(true);
+    setThreadsError("");
+    setThreadsReport(null);
+    try {
+      const query = new URLSearchParams({ days: String(days), includePosts: String(includePosts) });
+      const result = await request(`admin/marketing/threads/insights?${query}`) as SocialReport;
+      if (requestId === threadsRequestId.current) setThreadsReport(result);
+    } catch (caught) {
+      if (requestId === threadsRequestId.current) setThreadsError(caught instanceof Error ? caught.message : "Không tải được Insights Threads.");
+    } finally { if (requestId === threadsRequestId.current) setThreadsLoading(false); }
+  }, [days, request]);
+
+  useEffect(() => {
+    if (activeTab === "overview" || activeTab === "website") void load();
+    if (days <= 90 && activeTab === "overview") {
+      void loadInstagram(false);
+      void loadThreads(false);
+    } else if (days <= 90 && activeTab === "instagram") {
+      void loadInstagram(true);
+    } else if (days <= 90 && activeTab === "threads") {
+      void loadThreads(true);
+    }
+  }, [activeTab, days, load, loadInstagram, loadThreads]);
 
   const maxFunnel = Math.max(1, ...data.funnel.map((item) => item.count));
   const maxSpend = Math.max(1, ...data.campaigns.map((item) => item.spend));
+  const refreshLoading = activeTab === "overview" ? loading || instagramLoading || threadsLoading : activeTab === "website" ? loading : activeTab === "instagram" ? instagramLoading : threadsLoading;
   const cohortMonths = useMemo(() => ["T0", "T1", "T2", "T3", "T4", "T5", "T6"], []);
 
   async function addSpend(event: FormEvent<HTMLFormElement>) {
@@ -57,17 +117,56 @@ export default function MarketingWorkspace({ request, canManage, onOpenInstagram
     } finally { setSaving(false); }
   }
 
+  function selectTab(tab: MarketingSocialTab | "website") {
+    setActiveTab(tab);
+    if (tab !== "website" && days > 90) setDays(90);
+  }
+
+  function refreshActiveTab() {
+    if (activeTab === "overview") {
+      void load();
+      void loadInstagram(false);
+      void loadThreads(false);
+    } else if (activeTab === "website") void load();
+    else if (activeTab === "instagram") void loadInstagram(true);
+    else void loadThreads(true);
+  }
+
 
 
 
   return <div className={styles.workspace}>
     <div className={styles.toolbar}>
-      <div><span className={styles.eyebrow}>NỘI DUNG & TIẾP THỊ</span><h2>Hiệu quả thu hút và chuyển đổi</h2><p>Số liệu được ghi nhận từ khi bật tracking trên website Cherylish.</p></div>
-      <div className={styles.controls}><label htmlFor="marketing-period">Khoảng thời gian</label><select id="marketing-period" value={days} onChange={(event) => setDays(Number(event.target.value))}><option value={7}>7 ngày</option><option value={30}>30 ngày</option><option value={90}>90 ngày</option><option value={365}>12 tháng</option></select><button type="button" onClick={() => void load()} disabled={loading}>{loading ? "Đang tải…" : "Làm mới"}</button><button type="button" onClick={onOpenInstagram}>Quản lý Instagram</button></div>
+      <div><span className={styles.eyebrow}>NỘI DUNG & TIẾP THỊ</span><h2>Marketing đa kênh</h2><p>Theo dõi website, Instagram và Threads trong cùng một không gian.</p></div>
+      <div className={styles.controls}><label htmlFor="marketing-period">Khoảng thời gian</label><select id="marketing-period" value={days} onChange={(event) => setDays(Number(event.target.value))}><option value={7}>7 ngày</option><option value={30}>30 ngày</option><option value={90}>90 ngày</option>{activeTab === "website" && <option value={365}>12 tháng</option>}</select><button type="button" onClick={refreshActiveTab} disabled={refreshLoading}>{refreshLoading ? "Đang tải…" : "Làm mới"}</button></div>
     </div>
 
+    <nav className={styles.marketingTabs} role="tablist" aria-label="Báo cáo Marketing">
+      {([["overview", "Tổng quan"], ["website", "Website"], ["instagram", "Instagram"], ["threads", "Threads"]] as const).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={activeTab === key} className={activeTab === key ? styles.activeMarketingTab : ""} onClick={() => selectTab(key)}>{label}</button>)}
+    </nav>
 
     {error && <div className={styles.error} role="alert">{error}</div>}
+
+    {activeTab !== "website" && <MarketingSocialReport
+      tab={activeTab}
+      days={days}
+      website={{ visitors: data.totals.visitors, sessions: data.totals.sessions, pageViews: data.totals.pageViews, paidOrders: data.totals.paidOrders, paidRevenue: data.totals.paidRevenue }}
+      websiteLoading={loading}
+      websiteError={error}
+      websiteDataAvailable={Boolean(data.from)}
+      instagram={instagramReport?.days === days ? instagramReport : null}
+      instagramLoading={instagramLoading}
+      instagramError={instagramError}
+      canReadInstagram={canReadInstagram}
+      threads={threadsReport?.days === days ? threadsReport : null}
+      threadsLoading={threadsLoading}
+      threadsError={threadsError}
+      onOpenInstagram={onOpenInstagram}
+      onOpenThreads={onOpenThreads}
+      onShowWebsite={() => selectTab("website")}
+    />}
+
+    {activeTab === "website" && <>
     <div className={styles.metrics} aria-busy={loading}>
       <article className={styles.metric}>
         <span>Khách truy cập ước tính</span><strong>{data.totals.visitors.toLocaleString("vi-VN")}</strong><small>Trình duyệt khác nhau đã ghé</small>
@@ -120,6 +219,6 @@ export default function MarketingWorkspace({ request, canManage, onOpenInstagram
       {data.spends.length > 0 && <div className={styles.spendList}><strong>Chi phí đã ghi trong kỳ</strong>{data.spends.slice(0, 8).map((row) => <div key={row.id}><span>{row.spentOn} · {row.source} / {row.campaign}</span><strong>{money(row.amount)}</strong></div>)}</div>}
     </section>}
     <p className={styles.footnote}>Dữ liệu truy cập bắt đầu từ khi tracking được bật, không hồi tố. Khách được tính duy nhất bằng mã ẩn danh của trình duyệt; không lưu email, số điện thoại, nội dung URL query hoặc địa chỉ IP trong bảng Marketing.</p>
-
+    </>}
   </div>;
 }

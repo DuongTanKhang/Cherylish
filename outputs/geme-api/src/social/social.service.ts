@@ -323,7 +323,7 @@ export class SocialService {
     }
   }
 
-  async instagramMarketingInsights(actor: AdminIdentity, daysInput: unknown) {
+  async instagramMarketingInsights(actor: AdminIdentity, daysInput: unknown, includePosts = true) {
     const days = typeof daysInput === "string" ? Number(daysInput) : daysInput;
     if (![7, 30, 90].includes(days as number)) throw new BadRequestException("Khoảng thời gian Instagram phải là 7, 30 hoặc 90 ngày.");
     const account = await this.prisma.socialAccount.findFirst({
@@ -367,6 +367,11 @@ export class SocialService {
       const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_PROFILE_VIEWS_UNAVAILABLE";
       this.logger.warn(JSON.stringify({ event: "social.instagram.profile_views_unavailable", adminId: actor.id, accountId: account.id, code }));
       metrics.profile_views = null;
+    }
+
+    if (!includePosts) {
+      this.log("instagram.marketing_insights_viewed", actor.id, account.id, { days, posts: 0, postInsightsSkipped: true });
+      return { account: account.username ? `@${account.username}` : account.remoteAccountId, days, from: since.toISOString(), to: until.toISOString(), insightsAvailable: true, metrics, posts: [], postsError: null };
     }
 
     let media: Awaited<ReturnType<SocialInstagramClient["mediaPage"]>> | null = null;
@@ -630,7 +635,7 @@ export class SocialService {
     } catch (error) { this.threadsFailure(error, "tìm hồ sơ Threads"); }
   }
 
-  async threadsMarketingInsights(actor: AdminIdentity, daysInput: unknown) {
+  async threadsMarketingInsights(actor: AdminIdentity, daysInput: unknown, includePosts = true) {
     const days = typeof daysInput === "string" ? Number(daysInput) : daysInput;
     if (![7, 30, 90].includes(days as number)) throw new BadRequestException("Khoảng thời gian Threads phải là 7, 30 hoặc 90 ngày.");
     const account = await this.selectedThreadsAccount();
@@ -645,7 +650,8 @@ export class SocialService {
         if (!result.name) continue;
         const total = result.total_value?.value;
         const values = result.values?.map((item) => item.value).filter((value): value is number => typeof value === "number" && Number.isFinite(value)) || [];
-        metrics[result.name] = typeof total === "number" && Number.isFinite(total) ? total : values.length ? values.reduce((sum, value) => sum + value, 0) : null;
+        const linkValues = result.link_total_values?.map((item) => item.value).filter((value): value is number => typeof value === "number" && Number.isFinite(value)) || [];
+        metrics[result.name] = typeof total === "number" && Number.isFinite(total) ? total : values.length ? values.reduce((sum, value) => sum + value, 0) : linkValues.length ? linkValues.reduce((sum, value) => sum + value, 0) : null;
       }
       try {
         const followers = await this.threads.accountInsights({ token: account.token, metrics: ["followers_count"] });
@@ -656,6 +662,11 @@ export class SocialService {
         metrics.followers_count = null;
         const code = error instanceof MetaRequestError ? error.code : "THREADS_FOLLOWERS_INSIGHTS_UNAVAILABLE";
         this.logger.warn(JSON.stringify({ event: "social.threads.followers_insights_unavailable", adminId: actor.id, accountId: account.id, code }));
+      }
+
+      if (!includePosts) {
+        this.log("threads.marketing_insights_viewed", actor.id, account.id, { days, posts: 0, postInsightsSkipped: true });
+        return { account: account.username ? `@${account.username}` : account.remoteAccountId, days, from: new Date(since * 1000).toISOString(), to: new Date(until * 1000).toISOString(), insightsAvailable: true, metrics, posts: [], postsError: null };
       }
 
       let recentMedia: Awaited<ReturnType<SocialThreadsClient["mediaPage"]>>["items"] = [];
