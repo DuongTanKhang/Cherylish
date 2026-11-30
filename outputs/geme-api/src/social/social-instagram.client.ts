@@ -54,6 +54,7 @@ export class SocialInstagramClient {
     url.searchParams.set("state", state);
     url.searchParams.set("display", "popup");
     url.searchParams.set("override_default_response_type", "true");
+    url.searchParams.set("prompt", "login");
     return url.toString();
   }
 
@@ -62,58 +63,34 @@ export class SocialInstagramClient {
     const tokenUrl = new URL(this.graph("oauth/access_token"));
     tokenUrl.searchParams.set("client_id", this.config.appId);
     tokenUrl.searchParams.set("client_secret", this.config.appSecret);
-    // Unified Login codes are exchanged against the exact redirect URI used
-    // in the configuration-based authorization request.
+    // Facebook Login for Business validates the code against the exact URI
+    // used by the authorization dialog. Keep it byte-for-byte identical.
     tokenUrl.searchParams.set("redirect_uri", this.config.redirectUri);
     tokenUrl.searchParams.set("code", code);
     const tokenReply = await this.call<{ access_token?: string; token_type?: string; expires_in?: number }>(tokenUrl);
     if (!tokenReply.access_token) throw new MetaRequestError("INSTAGRAM_OAUTH_TOKEN_INVALID", false);
 
-    let identity: { id?: string; client_business_id?: string };
-    try {
-      identity = await this.graphGet<{ id?: string; client_business_id?: string }>("me", tokenReply.access_token, { fields: "id,client_business_id" });
-    } catch (error) {
-      const userTokenCannotReadBusinessId = error instanceof MetaRequestError
-        && error.code === "INSTAGRAM_GRAPH_190"
-        && error.diagnostics?.message?.includes("client_business_id field can only be accessed using a Business Integration System User access token");
-      if (!userTokenCannotReadBusinessId) throw error;
-      identity = await this.graphGet<{ id?: string }>("me", tokenReply.access_token, { fields: "id" });
-    }
-    const identityId = identity.client_business_id || identity.id;
-    if (!identityId) throw new MetaRequestError("INSTAGRAM_OAUTH_IDENTITY_MISSING", false);
-
-    let accounts: UnifiedAccount[];
-    if (identity.client_business_id) {
-      const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username" });
-      accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
-    } else {
-      const pages = await this.graphGet<{ data?: Array<{ id?: string; access_token?: string; instagram_business_account?: { id?: string; username?: string } | null }> }>("me/accounts", tokenReply.access_token, {
-        fields: "id,access_token,instagram_business_account{id,username}",
-      });
-      accounts = (pages.data || []).flatMap((page) => {
-        const instagram = page.instagram_business_account;
-        return instagram?.id && page.access_token ? [{ id: instagram.id, username: instagram.username, accessToken: page.access_token }] : [];
-      });
-    }
+    const business = await this.graphGet<{ client_business_id?: string }>("me", tokenReply.access_token, { fields: "client_business_id" });
+    const businessId = business.client_business_id;
+    if (!businessId) throw new MetaRequestError("INSTAGRAM_BUSINESS_ID_MISSING", false);
+    const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username" });
+    const accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
     if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
 
-    const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token);
+    const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
+    const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token).catch(() => ({ data: [] }));
     const grantedScopes = (grantedPermissions.data || [])
       .filter((permission) => permission.status === "granted" && (instagramScopes as readonly string[]).includes(permission.permission || ""))
       .map((permission) => permission.permission!);
-    const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
-    const displayName = `Instagram ${identity.client_business_id ? "Business" : "Facebook user"} ${identityId}`.slice(0, 180);
     return {
-      businessId: identityId,
-      identityType: identity.client_business_id ? "business" as const : "facebook-user" as const,
-      displayName,
+      businessId,
+      displayName: `Instagram Business ${businessId}`.slice(0, 180),
       token: tokenReply.access_token,
       expiresAt,
       scopes: [...new Set(grantedScopes)],
       accounts: accounts.map((account) => ({
         userId: account.id,
         username: account.username || null,
-        accessToken: account.accessToken || null,
         displayName: (account.username ? `@${account.username}` : `Instagram ${account.id}`).slice(0, 180),
       })),
     };

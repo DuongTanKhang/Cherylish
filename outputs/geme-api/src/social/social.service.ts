@@ -131,9 +131,7 @@ export class SocialService {
     if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Instagram OAuth.");
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.instagram.completeOAuth(code);
-    const remoteKey = result.identityType === "business"
-      ? `instagram-business:${result.businessId}`
-      : `facebook-user:${result.businessId}`;
+    const remoteKey = `instagram-business:${result.businessId}`;
     const tokenCiphertext = encryptMetaToken(result.token);
     const connection = await this.prisma.$transaction(async (tx) => {
       const accountIds = result.accounts.map((account) => account.userId);
@@ -145,7 +143,7 @@ export class SocialService {
       await tx.socialAccount.updateMany({ where: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: { notIn: accountIds } }, data: { active: false } });
       let firstAccountId: string | null = null;
       for (const account of result.accounts) {
-        const accountTokenCiphertext = encryptMetaToken(account.accessToken || result.token);
+        const accountTokenCiphertext = tokenCiphertext;
         const savedAccount = await tx.socialAccount.upsert({
           where: { platform_remoteAccountId: { platform: "INSTAGRAM", remoteAccountId: account.userId } },
           create: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: account.userId, displayName: account.displayName, username: account.username, accessTokenCiphertext: accountTokenCiphertext, active: true },
