@@ -11,7 +11,7 @@ function mapAdminSegments(segments) {
   if (segments[0] === "auth") return ["admin", ...segments];
   const isPublicSocialRoute = segments[0] === "social"
     && ((["meta", "instagram", "threads"].includes(segments[1]) && segments[2] === "callback")
-      || (segments[1] === "instagram" && segments[2] === "webhook"));
+      || (["instagram", "threads"].includes(segments[1]) && segments[2] === "webhook"));
   const isSocialAdminRoute = segments[0] === "social" && !isPublicSocialRoute;
   if (isSocialAdminRoute) return ["admin", ...segments];
   if (segments[0] === "shopee") return ["admin", ...segments];

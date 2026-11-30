@@ -5,10 +5,11 @@ import { RequireAdminPermissions } from "../admin-auth/admin-permissions.js";
 import type { AdminIdentity } from "../admin-auth/admin-auth.service.js";
 import { SocialService } from "./social.service.js";
 import { MetaRequestError } from "./social-meta.client.js";
+import { ThreadsWebhookService } from "./threads-webhook.service.js";
 
 type AdminRequest = { adminIdentity: AdminIdentity };
 type RedirectResponse = { redirect(statusCode: number, url: string): unknown };
-type InstagramWebhookRequest = { rawBody?: Buffer; headers: Record<string, string | string[] | undefined> };
+type SocialWebhookRequest = { rawBody?: Buffer; headers: Record<string, string | string[] | undefined> };
 type WebhookResponse = { status(statusCode: number): WebhookResponse; send(body?: string): unknown };
 
 @Controller("admin/social")
@@ -115,7 +116,7 @@ export class InstagramOAuthCallbackController {
   }
 
   @Post("webhook")
-  webhookEvent(@Req() request: InstagramWebhookRequest, @Res() response: WebhookResponse) {
+  webhookEvent(@Req() request: SocialWebhookRequest, @Res() response: WebhookResponse) {
     const appSecret = process.env.SOCIAL_INSTAGRAM_APP_SECRET || "";
     const signatureHeader = request.headers["x-hub-signature-256"];
     const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
@@ -158,7 +159,7 @@ export class SocialOAuthCallbackController {
 export class ThreadsOAuthCallbackController {
   private readonly logger = new Logger(ThreadsOAuthCallbackController.name);
 
-  constructor(private readonly social: SocialService) {}
+  constructor(private readonly social: SocialService, private readonly webhooks: ThreadsWebhookService) {}
 
   @Get("callback")
   async callback(@Query("state") state: string, @Query("code") code: string, @Query("error") oauthError: string, @Res() response: RedirectResponse) {
@@ -185,5 +186,32 @@ export class ThreadsOAuthCallbackController {
       this.logger.warn(JSON.stringify({ event: "social.threads.oauth.denied", code: errorCode }));
     }
     return response.redirect(302, await this.social.threadsOAuthReturnUrl(result, errorCode));
+  }
+
+  @Get("webhook")
+  webhookHandshake(@Query() query: Record<string, string>, @Res() response: WebhookResponse) {
+    const verifyToken = process.env.SOCIAL_THREADS_WEBHOOK_VERIFY_TOKEN?.trim();
+    const challenge = query["hub.challenge"];
+    if (!verifyToken) return response.status(503).send("Threads webhook is not configured");
+    if (query["hub.mode"] !== "subscribe" || query["hub.verify_token"] !== verifyToken || !challenge) {
+      return response.status(403).send("Forbidden");
+    }
+    return response.status(200).send(challenge);
+  }
+
+  @Post("webhook")
+  async webhookEvent(@Req() request: SocialWebhookRequest, @Body() body: unknown, @Res() response: WebhookResponse) {
+    const appSecret = process.env.SOCIAL_THREADS_APP_SECRET || "";
+    const signatureHeader = request.headers["x-hub-signature-256"];
+    const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
+    const rawBody = request.rawBody;
+    if (!appSecret) return response.status(503).send("Threads webhook is not configured");
+    if (!rawBody || !signature?.startsWith("sha256=")) return response.status(401).send("Unauthorized");
+    const expected = Buffer.from(`sha256=${createHmac("sha256", appSecret).update(rawBody).digest("hex")}`);
+    const provided = Buffer.from(signature);
+    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return response.status(401).send("Unauthorized");
+
+    await this.webhooks.handle(body);
+    return response.status(200).send("EVENT_RECEIVED");
   }
 }

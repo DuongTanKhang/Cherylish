@@ -35,7 +35,7 @@ function jsonError(message: string, status: number, details: { errorCode?: strin
 function isPublicSocialEndpoint(path: string[]) {
   return path[0] === "social"
     && ((["meta", "instagram", "threads"].includes(path[1]) && path[2] === "callback" && path.length === 3)
-      || (path[1] === "instagram" && path[2] === "webhook" && path.length === 3));
+      || (["instagram", "threads"].includes(path[1]) && path[2] === "webhook" && path.length === 3));
 }
 
 function isSocialOAuthCallback(path: string[]) {

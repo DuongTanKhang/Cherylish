@@ -81,5 +81,7 @@ services:
         value: https://cherylish-admin.onrender.com/?view=social
       - key: SOCIAL_THREADS_ADMIN_ORIGINS
         value: https://cherylish-admin.onrender.com
+      - key: SOCIAL_THREADS_WEBHOOK_VERIFY_TOKEN
+        sync: false
       - key: VIETTELPOST_ENABLED
         value: "false"
