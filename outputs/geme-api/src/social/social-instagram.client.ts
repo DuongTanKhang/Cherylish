@@ -64,9 +64,18 @@ export class SocialInstagramClient {
 
     // Business Login configurations can return either a Business Integration
     // System User token (client_business_id) or a Facebook User token (id).
-    // Instagram media deletion requires the latter, so support both identity
-    // forms and keep the existing assigned-account lookup.
-    const business = await this.graphGet<{ id?: string; client_business_id?: string }>("me", tokenReply.access_token, { fields: "id,client_business_id" });
+    // Meta restricts client_business_id to System User tokens, so a Facebook
+    // User token must fall back to reading only its regular User id.
+    let business: { id?: string; client_business_id?: string };
+    try {
+      business = await this.graphGet<{ id?: string; client_business_id?: string }>("me", tokenReply.access_token, { fields: "id,client_business_id" });
+    } catch (error) {
+      const systemUserFieldOnly = error instanceof MetaRequestError
+        && error.code === "INSTAGRAM_GRAPH_190"
+        && error.diagnostics?.message?.includes("client_business_id field can only be accessed using a Business Integration System User access token");
+      if (!systemUserFieldOnly) throw error;
+      business = await this.graphGet<{ id?: string }>("me", tokenReply.access_token, { fields: "id" });
+    }
     const businessId = business.client_business_id || business.id;
     if (!businessId) throw new MetaRequestError("INSTAGRAM_OAUTH_IDENTITY_MISSING", false);
     let accounts: UnifiedAccount[];
