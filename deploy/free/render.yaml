@@ -45,6 +45,8 @@ services:
         sync: false
       - key: SOCIAL_INSTAGRAM_APP_SECRET
         sync: false
+      - key: SOCIAL_INSTAGRAM_CONFIG_ID
+        sync: false
       - key: SOCIAL_INSTAGRAM_REDIRECT_URI
         sync: false
       - key: SOCIAL_INSTAGRAM_GRAPH_API_VERSION
