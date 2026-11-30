@@ -25,7 +25,7 @@ export function socialInstagramConfig() {
 }
 
 type InstagramReply<T> = T & { error?: { code?: number; error_subcode?: number; message?: string; type?: string; fbtrace_id?: string }; error_message?: string; error_type?: string };
-type UnifiedAccount = { id: string; username?: string };
+type UnifiedAccount = { id: string; username?: string; accessToken?: string };
 export type InstagramMedia = { id: string; caption?: string; media_type?: string; media_product_type?: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string; is_comment_enabled?: boolean; children?: { data?: Array<{ id: string; media_type?: string; media_url?: string; thumbnail_url?: string }> } };
 export type InstagramComment = { id: string; text?: string; timestamp?: string; username?: string; hidden?: boolean; like_count?: number; replies?: { data?: Array<{ id: string; text?: string; timestamp?: string; username?: string }> } };
 export type InstagramMessage = { id: string; created_time?: string; message?: string; from?: { id?: string; username?: string }; to?: { data?: Array<{ id?: string; username?: string }> } };
@@ -62,11 +62,32 @@ export class SocialInstagramClient {
     const tokenReply = await this.call<{ access_token?: string; token_type?: string; expires_in?: number }>(tokenUrl);
     if (!tokenReply.access_token) throw new MetaRequestError("INSTAGRAM_OAUTH_TOKEN_INVALID", false);
 
-    const business = await this.graphGet<{ client_business_id?: string }>("me", tokenReply.access_token, { fields: "client_business_id" });
-    const businessId = business.client_business_id;
-    if (!businessId) throw new MetaRequestError("INSTAGRAM_BUSINESS_ID_MISSING", false);
-    const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username" });
-    const accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
+    // Business Login configurations can return either a Business Integration
+    // System User token (client_business_id) or a Facebook User token (id).
+    // Instagram media deletion requires the latter, so support both identity
+    // forms and keep the existing assigned-account lookup.
+    const business = await this.graphGet<{ id?: string; client_business_id?: string }>("me", tokenReply.access_token, { fields: "id,client_business_id" });
+    const businessId = business.client_business_id || business.id;
+    if (!businessId) throw new MetaRequestError("INSTAGRAM_OAUTH_IDENTITY_MISSING", false);
+    let accounts: UnifiedAccount[];
+    if (business.client_business_id) {
+      const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username" });
+      accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
+    } else {
+      // Facebook User tokens do not provide client_business_id and cannot pick
+      // business assets in the Login Configuration. Resolve the user's Pages,
+      // then use each Page's linked Instagram professional account and Page
+      // token for the normal Instagram Graph operations.
+      const pages = await this.graphGet<{ data?: Array<{ id?: string; access_token?: string; instagram_business_account?: { id?: string; username?: string } | null }> }>("me/accounts", tokenReply.access_token, {
+        fields: "id,access_token,instagram_business_account{id,username}",
+      });
+      accounts = (pages.data || []).flatMap((page) => {
+        const instagram = page.instagram_business_account;
+        return instagram?.id && page.access_token
+          ? [{ id: instagram.id, username: instagram.username, accessToken: page.access_token }]
+          : [];
+      });
+    }
     if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
     const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
     // Do not turn a failed permission inspection into an apparently valid token
@@ -74,17 +95,19 @@ export class SocialInstagramClient {
     // ungranted and hide the actual Meta error needed to repair the connection.
     const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token);
     const grantedScopes = (grantedPermissions.data || [])
-      .filter((permission) => permission.status === "granted" && permission.permission?.startsWith("instagram_"))
+      .filter((permission) => permission.status === "granted" && (permission.permission?.startsWith("instagram_") || ["pages_show_list", "pages_read_engagement"].includes(permission.permission || "")))
       .map((permission) => permission.permission!);
     return {
       businessId,
-      displayName: `Instagram Business ${businessId}`.slice(0, 180),
+      displayName: `Instagram ${business.client_business_id ? "Business" : "Facebook user"} ${businessId}`.slice(0, 180),
+      identityType: business.client_business_id ? "business" as const : "facebook-user" as const,
       token: tokenReply.access_token,
       expiresAt,
       scopes: [...new Set(grantedScopes)],
       accounts: accounts.map((account) => ({
         userId: account.id,
         username: account.username || null,
+        accessToken: account.accessToken || null,
         displayName: (account.username ? `@${account.username}` : `Instagram ${account.id}`).slice(0, 180),
       })),
     };

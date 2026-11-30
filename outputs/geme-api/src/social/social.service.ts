@@ -131,21 +131,31 @@ export class SocialService {
     if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Instagram OAuth.");
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.instagram.completeOAuth(code);
-    const remoteKey = `instagram-business:${result.businessId}`;
+    const remoteKey = result.identityType === "business"
+      ? `instagram-business:${result.businessId}`
+      : `facebook-user:${result.businessId}`;
     const tokenCiphertext = encryptMetaToken(result.token);
     const connection = await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.socialConnection.findFirst({ where: { metaUserId: remoteKey } });
-      const saved = existing
-        ? await tx.socialConnection.update({ where: { id: existing.id }, data: { displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
-        : await tx.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
       const accountIds = result.accounts.map((account) => account.userId);
+      // Reuse the current connection when switching from the legacy system-user
+      // configuration to a Facebook User token; otherwise reconnecting would
+      // leave a stale active connection for the same Instagram destination.
+      const existing = await tx.socialConnection.findFirst({ where: { metaUserId: remoteKey } })
+        || await tx.socialConnection.findFirst({ where: { accounts: { some: { platform: "INSTAGRAM", remoteAccountId: { in: accountIds } } } } });
+      const saved = existing
+        ? await tx.socialConnection.update({ where: { id: existing.id }, data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
+        : await tx.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
       await tx.socialAccount.updateMany({ where: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: { notIn: accountIds } }, data: { active: false } });
       let firstAccountId: string | null = null;
       for (const account of result.accounts) {
+        // In the Facebook User-token flow Instagram Graph calls are made with
+        // the linked Page token. Keep the Facebook User token on the connection
+        // for operations (such as media deletion) that explicitly require it.
+        const accountTokenCiphertext = encryptMetaToken(account.accessToken || result.token);
         const savedAccount = await tx.socialAccount.upsert({
           where: { platform_remoteAccountId: { platform: "INSTAGRAM", remoteAccountId: account.userId } },
-          create: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: account.userId, displayName: account.displayName, username: account.username, accessTokenCiphertext: tokenCiphertext, active: true },
-          update: { connectionId: saved.id, displayName: account.displayName, username: account.username, linkedPageId: null, accessTokenCiphertext: tokenCiphertext, active: true },
+          create: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: account.userId, displayName: account.displayName, username: account.username, accessTokenCiphertext: accountTokenCiphertext, active: true },
+          update: { connectionId: saved.id, displayName: account.displayName, username: account.username, linkedPageId: null, accessTokenCiphertext: accountTokenCiphertext, active: true },
         });
         if (!firstAccountId) firstAccountId = savedAccount.id;
       }
@@ -406,12 +416,14 @@ export class SocialService {
     if (!/^\d{1,40}$/.test(mediaId)) throw new BadRequestException("Mã bài đăng Instagram không hợp lệ.");
     const account = await this.prisma.socialAccount.findFirst({
       where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
-      select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
+      select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true, userTokenCiphertext: true } } },
     });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
     if (!account.connection.scopes.includes(instagramDeleteScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_contents. Bật instagram_manage_contents trong cấu hình Facebook Login for Business rồi kết nối lại. Meta chỉ hỗ trợ API xóa bài bằng luồng Facebook Login.");
+    const userToken = account.connection.userTokenCiphertext;
+    if (!userToken || userToken === "DISCONNECTED") throw new ConflictException("Thiếu Facebook User token. Hãy ngắt kết nối rồi kết nối lại Instagram bằng cấu hình Facebook User token.");
     try {
-      const result = await this.instagram.deleteMedia(mediaId, decryptMetaToken(account.accessTokenCiphertext));
+      const result = await this.instagram.deleteMedia(mediaId, decryptMetaToken(userToken));
       if (result.success !== true && result.deleted_id !== mediaId) throw new MetaRequestError("INSTAGRAM_DELETE_RESPONSE_INVALID", false);
     } catch (error) {
       const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_DELETE_FAILED";
