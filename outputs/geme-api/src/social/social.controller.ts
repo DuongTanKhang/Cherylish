@@ -65,7 +65,7 @@ export class InstagramMarketingController {
   constructor(private readonly social: SocialService) {}
 
   @Get("insights")
-  @RequireAdminPermissions("marketing.read")
+  @RequireAdminPermissions("social.read")
   insights(@Req() request: AdminRequest, @Query("days") days?: string) { return this.social.instagramMarketingInsights(request.adminIdentity, days); }
 }
 

@@ -3,27 +3,27 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import styles from "./marketing-workspace.module.css";
 
-type Props = { request: (path: string, method?: string, body?: unknown) => Promise<any>; canManage: boolean };
+type Props = { request: (path: string, method?: string, body?: unknown) => Promise<any>; canManage: boolean; onOpenInstagram: () => void };
 type Row = { source: string; medium?: string; campaign?: string; sessions: number; signups: number; paidOrders: number; paidRevenue: number; spend: number; cpa: number | null; conversionRate: number; pageViews?: number };
 type Overview = { from: string; to: string; totals: { sessions: number; visitors: number; pageViews: number; signups: number; paidOrders: number; paidVisitors: number; spend: number; cpa: number | null; visitorToPaid: number; paidRevenue: number }; funnel: Array<{ key: string; label: string; count: number }>; channels: Row[]; campaigns: Row[]; cohorts: Array<{ cohort: string; size: number; months: Array<number | null> }>; spends: Array<{ id: string; spentOn: string; source: string; campaign: string; amount: number; note?: string | null }> };
-type InstagramPostInsight = { id: string; caption: string; mediaType: string; mediaProductType: string; mediaUrl: string | null; permalink: string | null; timestamp: string | null; metrics: Record<string, number | null>; insightsError: string | null };
-type InstagramOverview = { account: string; days: number; from?: string; to?: string; insightsAvailable: boolean; requiredScope?: string; metrics: Record<string, number | null>; posts: InstagramPostInsight[]; postsError: string | null };
+
+
 
 const money = (value: number | null | undefined) => value == null ? "—" : `${new Intl.NumberFormat("vi-VN").format(value)} ₫`;
 const percent = (value: number | null | undefined) => value == null ? "—" : `${(value * 100).toFixed(1)}%`;
 const localDateInput = () => { const date = new Date(); date.setMinutes(date.getMinutes() - date.getTimezoneOffset()); return date.toISOString().slice(0, 10); };
 const empty: Overview = { from: "", to: "", totals: { sessions: 0, visitors: 0, pageViews: 0, signups: 0, paidOrders: 0, paidVisitors: 0, spend: 0, cpa: null, visitorToPaid: 0, paidRevenue: 0 }, funnel: [], channels: [], campaigns: [], cohorts: [], spends: [] };
 
-export default function MarketingWorkspace({ request, canManage }: Props) {
-  const [tab, setTab] = useState<"website" | "instagram">("website");
+export default function MarketingWorkspace({ request, canManage, onOpenInstagram }: Props) {
+
   const [days, setDays] = useState(30);
   const [data, setData] = useState<Overview>(empty);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [instagramData, setInstagramData] = useState<InstagramOverview | null>(null);
-  const [instagramLoading, setInstagramLoading] = useState(false);
-  const [instagramError, setInstagramError] = useState("");
+
+
+
   const [form, setForm] = useState({ spentOn: localDateInput(), source: "Facebook", campaign: "", amount: "", note: "" });
 
   const load = useCallback(async () => {
@@ -38,20 +38,6 @@ export default function MarketingWorkspace({ request, canManage }: Props) {
       setError(caught instanceof Error ? caught.message : "Không tải được báo cáo Marketing.");
     } finally { setLoading(false); }
   }, [days, request]);
-
-  const loadInstagram = useCallback(async () => {
-    setInstagramLoading(true);
-    setInstagramError("");
-    try {
-      const query = new URLSearchParams({ days: String(days) });
-      setInstagramData(await request(`admin/marketing/instagram/insights?${query}`) as InstagramOverview);
-    } catch (caught) {
-      setInstagramError(caught instanceof Error ? caught.message : "Không tải được Insights Instagram.");
-    } finally { setInstagramLoading(false); }
-  }, [days, request]);
-
-  useEffect(() => { if (tab === "website") void load(); }, [load, tab]);
-  useEffect(() => { if (tab === "instagram") void loadInstagram(); }, [loadInstagram, tab]);
 
   const maxFunnel = Math.max(1, ...data.funnel.map((item) => item.count));
   const maxSpend = Math.max(1, ...data.campaigns.map((item) => item.spend));
@@ -71,19 +57,16 @@ export default function MarketingWorkspace({ request, canManage }: Props) {
     } finally { setSaving(false); }
   }
 
-  const instagramMetric = (name: string) => instagramData?.metrics[name] ?? null;
-  const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString("vi-VN");
+
+
 
   return <div className={styles.workspace}>
     <div className={styles.toolbar}>
-      <div><span className={styles.eyebrow}>NỘI DUNG & TIẾP THỊ</span><h2>{tab === "website" ? "Hiệu quả thu hút và chuyển đổi" : "Hiệu quả Instagram"}</h2><p>{tab === "website" ? "Số liệu được ghi nhận từ khi bật tracking trên website Cherylish." : "Đọc trực tiếp Insights từ tài khoản Instagram Business đã chọn."}</p></div>
-      <div className={styles.controls}><label htmlFor="marketing-period">Khoảng thời gian</label><select id="marketing-period" value={days} onChange={(event) => setDays(Number(event.target.value))}><option value={7}>7 ngày</option><option value={30}>30 ngày</option><option value={90}>90 ngày</option>{tab === "website" && <option value={365}>12 tháng</option>}</select><button type="button" onClick={() => void (tab === "website" ? load() : loadInstagram())} disabled={tab === "website" ? loading : instagramLoading}>{(tab === "website" ? loading : instagramLoading) ? "Đang tải…" : "Làm mới"}</button></div>
+      <div><span className={styles.eyebrow}>NỘI DUNG & TIẾP THỊ</span><h2>Hiệu quả thu hút và chuyển đổi</h2><p>Số liệu được ghi nhận từ khi bật tracking trên website Cherylish.</p></div>
+      <div className={styles.controls}><label htmlFor="marketing-period">Khoảng thời gian</label><select id="marketing-period" value={days} onChange={(event) => setDays(Number(event.target.value))}><option value={7}>7 ngày</option><option value={30}>30 ngày</option><option value={90}>90 ngày</option><option value={365}>12 tháng</option></select><button type="button" onClick={() => void load()} disabled={loading}>{loading ? "Đang tải…" : "Làm mới"}</button><button type="button" onClick={onOpenInstagram}>Quản lý Instagram</button></div>
     </div>
-    <div className={styles.tabs} role="tablist" aria-label="Nguồn báo cáo Marketing">
-      <button type="button" role="tab" aria-selected={tab === "website"} className={tab === "website" ? styles.activeTab : ""} onClick={() => setTab("website")}>Website</button>
-      <button type="button" role="tab" aria-selected={tab === "instagram"} className={tab === "instagram" ? styles.activeTab : ""} onClick={() => { if (days > 90) setDays(90); setTab("instagram"); }}>Instagram</button>
-    </div>
-    {tab === "website" && <>
+
+
     {error && <div className={styles.error} role="alert">{error}</div>}
     <div className={styles.metrics} aria-busy={loading}>
       <article className={styles.metric}>
@@ -137,38 +120,6 @@ export default function MarketingWorkspace({ request, canManage }: Props) {
       {data.spends.length > 0 && <div className={styles.spendList}><strong>Chi phí đã ghi trong kỳ</strong>{data.spends.slice(0, 8).map((row) => <div key={row.id}><span>{row.spentOn} · {row.source} / {row.campaign}</span><strong>{money(row.amount)}</strong></div>)}</div>}
     </section>}
     <p className={styles.footnote}>Dữ liệu truy cập bắt đầu từ khi tracking được bật, không hồi tố. Khách được tính duy nhất bằng mã ẩn danh của trình duyệt; không lưu email, số điện thoại, nội dung URL query hoặc địa chỉ IP trong bảng Marketing.</p>
-    </>}
-    {tab === "instagram" && <>
-      {instagramError && <div className={styles.error} role="alert">{instagramError}</div>}
-      {instagramData && !instagramData.insightsAvailable && <div className={styles.permissionNotice} role="status"><strong>Instagram đã kết nối nhưng chưa có quyền đọc thống kê.</strong><span>Thêm quyền <code>{instagramData.requiredScope || "instagram_manage_insights"}</code> vào Facebook Login for Business trong Meta, lưu cấu hình rồi kết nối lại Instagram để cấp quyền mới.</span></div>}
-      {instagramData?.insightsAvailable && <>
-        <div className={styles.instagramAccount}><span>Đang xem tài khoản</span><strong>{instagramData.account}</strong><small>Khoảng {instagramData.days} ngày · dữ liệu do Meta cung cấp</small></div>
-        <div className={`${styles.metrics} ${styles.instagramMetrics}`} aria-busy={instagramLoading}>
-          <article className={styles.metric}><span>Lượt xem nội dung</span><strong>{count(instagramMetric("views"))}</strong><small>Số lần nội dung được hiển thị hoặc phát</small></article>
-          <article className={styles.metric}><span>Tài khoản tiếp cận</span><strong>{count(instagramMetric("reach"))}</strong><small>Tài khoản duy nhất ước tính trong kỳ</small></article>
-          <article className={styles.metric}><span>Tài khoản tương tác</span><strong>{count(instagramMetric("accounts_engaged"))}</strong><small>Tài khoản đã tương tác với nội dung</small></article>
-          <article className={styles.metric}><span>Tổng tương tác</span><strong>{count(instagramMetric("total_interactions"))}</strong><small>Lượt tương tác trên nội dung trong kỳ</small></article>
-          <article className={styles.metric}><span>Lượt xem hồ sơ</span><strong>{count(instagramMetric("profile_views"))}</strong><small>{instagramMetric("profile_views") == null ? "Meta không trả chỉ số này cho quyền/API hiện tại" : "Tổng lượt xem hồ sơ Instagram trong kỳ"}</small></article>
-          <article className={styles.metric}><span>Lượt chạm nút liên hệ</span><strong>{count(instagramMetric("profile_links_taps"))}</strong><small>Chạm nút địa chỉ, gọi, email hoặc nhắn tin; không phải click link bio</small></article>
-          <article className={styles.metric}><span>Lượt thích</span><strong>{count(instagramMetric("likes"))}</strong><small>Tổng lượt thích nội dung trong kỳ</small></article>
-          <article className={styles.metric}><span>Lượt bình luận</span><strong>{count(instagramMetric("comments"))}</strong><small>Tổng bình luận nội dung trong kỳ</small></article>
-          <article className={styles.metric}><span>Lượt lưu</span><strong>{count(instagramMetric("saves"))}</strong><small>Số lần nội dung được lưu</small></article>
-          <article className={styles.metric}><span>Lượt chia sẻ</span><strong>{count(instagramMetric("shares"))}</strong><small>Số lần nội dung được chia sẻ</small></article>
-        </div>
-        <section className={styles.panel}>
-          <div className={styles.panelHeading}><div><h3>Bài viết và Reels gần đây</h3><p>Số liệu từng bài được Meta cung cấp theo vòng đời bài, không giới hạn theo khoảng ngày bên trên.</p></div></div>
-          {instagramData.postsError && <div className={styles.inlineWarning}>Không tải được danh sách bài viết ({instagramData.postsError}). Các số liệu cấp tài khoản vẫn được hiển thị.</div>}
-          <div className={`${styles.tableWrap} ${styles.instagramPostTable}`}><table><thead><tr><th>Nội dung</th><th>Ngày đăng</th><th>Lượt xem</th><th>Tiếp cận</th><th>Tương tác</th><th>Ghé thăm hồ sơ từ bài</th></tr></thead><tbody>
-            {instagramData.posts.map((post) => <tr key={post.id}>
-              <td><div className={styles.postCell}>{post.mediaUrl && <img src={post.mediaUrl} alt="" loading="lazy"/>}<div><strong>{post.mediaProductType === "REELS" ? "Reel" : post.mediaType === "CAROUSEL_ALBUM" ? "Album" : "Bài viết"}</strong><small>{post.caption || "Không có caption"}</small>{post.permalink && <a href={post.permalink} target="_blank" rel="noreferrer">Mở trên Instagram ↗</a>}</div></div></td>
-              <td>{post.timestamp ? new Date(post.timestamp).toLocaleDateString("vi-VN") : "—"}</td><td>{count(post.metrics.views)}</td><td>{count(post.metrics.reach)}</td><td>{count(post.metrics.total_interactions)}</td><td>{post.mediaProductType === "FEED" ? count(post.metrics.profile_visits) : "—"}</td>
-            </tr>)}
-            {!instagramData.posts.length && <tr><td colSpan={6} className={styles.emptyCell}>{instagramLoading ? "Đang tải số liệu Instagram…" : "Chưa có bài viết hoặc Reels có Insights để hiển thị."}</td></tr>}
-          </tbody></table></div>
-          {instagramData.posts.some((post) => post.insightsError) && <p className={styles.cohortNote}>Một số bài không có chỉ số phù hợp hoặc Meta chưa cung cấp dữ liệu; ô trống không được xem là 0.</p>}
-        </section>
-        <p className={styles.footnote}>Insights được lấy trực tiếp từ Meta, không lưu bài hoặc số liệu này vào DB Cherylish. Meta có thể trễ dữ liệu đến 48 giờ; một số chỉ số có thể trống nếu tài khoản chưa đủ ngưỡng dữ liệu. Lượt xem hồ sơ tổng là chỉ số tùy chọn theo Graph API; “ghé thăm hồ sơ từ bài” là số được quy cho từng bài Feed, không phải lượt ghé hồ sơ của toàn bộ tài khoản.</p>
-      </>}
-    </>}
+
   </div>;
 }

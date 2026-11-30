@@ -409,7 +409,7 @@ export class SocialService {
       select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
     });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramDeleteScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_contents. Bật quyền này trong cấu hình Instagram Login rồi kết nối lại tài khoản.");
+    if (!account.connection.scopes.includes(instagramDeleteScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_contents. Bật instagram_manage_contents trong cấu hình Facebook Login for Business rồi kết nối lại. Meta chỉ hỗ trợ API xóa bài bằng luồng Facebook Login.");
     try {
       const result = await this.instagram.deleteMedia(mediaId, decryptMetaToken(account.accessTokenCiphertext));
       if (result.success !== true && result.deleted_id !== mediaId) throw new MetaRequestError("INSTAGRAM_DELETE_RESPONSE_INVALID", false);
@@ -432,7 +432,7 @@ export class SocialService {
       select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
     });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Bật quyền này trong cấu hình Instagram Login rồi kết nối lại tài khoản.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Bật quyền này trong cấu hình Facebook Login for Business rồi kết nối lại Instagram.");
     try {
       const result = await this.instagram.updateComments(mediaId, decryptMetaToken(account.accessTokenCiphertext), enabledInput);
       if (result.success !== true) throw new MetaRequestError("INSTAGRAM_COMMENT_SETTING_RESPONSE_INVALID", false);
