@@ -1,27 +1,31 @@
 import { MetaRequestError } from "./social-meta.client.js";
 
-export const instagramScopes = ["instagram_basic", "instagram_content_publish"];
-export const instagramDeleteScope = "instagram_manage_contents";
-export const instagramCommentScope = "instagram_manage_comments";
-export const instagramInsightsScope = "instagram_manage_insights";
-export const instagramMessageScope = "instagram_manage_messages";
+export const instagramScopes = [
+  "instagram_business_basic",
+  "instagram_business_content_publish",
+  "instagram_business_manage_comments",
+  "instagram_business_manage_insights",
+  "instagram_business_manage_messages",
+];
+export const instagramCommentScope = "instagram_business_manage_comments";
+export const instagramInsightsScope = "instagram_business_manage_insights";
+export const instagramMessageScope = "instagram_business_manage_messages";
 
 export function socialInstagramConfig() {
   const appId = process.env.SOCIAL_INSTAGRAM_APP_ID?.trim() || "";
   const appSecret = process.env.SOCIAL_INSTAGRAM_APP_SECRET || "";
-  const configId = process.env.SOCIAL_INSTAGRAM_CONFIG_ID?.trim() || "";
   const redirectUri = process.env.SOCIAL_INSTAGRAM_REDIRECT_URI?.trim() || "";
   const graphVersion = process.env.SOCIAL_INSTAGRAM_GRAPH_API_VERSION?.trim() || "";
   const returnUrl = process.env.SOCIAL_INSTAGRAM_ADMIN_RETURN_URL?.trim() || "";
-  const configured = Boolean(appId && appSecret && configId && redirectUri && /^v\d+\.0$/.test(graphVersion) && returnUrl);
-  if (!configured) return { configured: false as const, appId, appSecret, configId, redirectUri, graphVersion, returnUrl };
+  const configured = Boolean(appId && appSecret && redirectUri && /^v\d+\.0$/.test(graphVersion) && returnUrl);
+  if (!configured) return { configured: false as const, appId, appSecret, redirectUri, graphVersion, returnUrl };
   const callback = new URL(redirectUri);
   const adminReturn = new URL(returnUrl);
   if (process.env.NODE_ENV === "production" && (callback.protocol !== "https:" || adminReturn.protocol !== "https:")) throw new Error("Instagram OAuth and admin return URLs must use HTTPS in production.");
   const allowedOrigins = new Set((process.env.SOCIAL_INSTAGRAM_ADMIN_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean));
   if (process.env.NODE_ENV === "production" && !allowedOrigins.size) throw new Error("SOCIAL_INSTAGRAM_ADMIN_ORIGINS is required in production.");
   if (allowedOrigins.size && !allowedOrigins.has(adminReturn.origin)) throw new Error("SOCIAL_INSTAGRAM_ADMIN_RETURN_URL origin is not in SOCIAL_INSTAGRAM_ADMIN_ORIGINS.");
-  return { configured: true as const, appId, appSecret, configId, redirectUri, graphVersion, returnUrl };
+  return { configured: true as const, appId, appSecret, redirectUri, graphVersion, returnUrl };
 }
 
 type InstagramReply<T> = T & { error?: { code?: number; error_subcode?: number; message?: string; type?: string; fbtrace_id?: string }; error_message?: string; error_type?: string };
@@ -34,91 +38,56 @@ export type InstagramInsight = { name?: string; total_value?: { value?: number }
 
 export class SocialInstagramClient {
   private readonly config = socialInstagramConfig();
-  private graph(path: string) { return `https://graph.facebook.com/${this.config.graphVersion}/${path.replace(/^\//, "")}`; }
+  private graph(path: string) { return `https://graph.instagram.com/${this.config.graphVersion}/${path.replace(/^\//, "")}`; }
 
   authorizationUrl(state: string) {
     if (!this.config.configured) throw new Error("SOCIAL_INSTAGRAM_NOT_CONFIGURED");
-    const url = new URL("https://www.facebook.com/dialog/oauth");
+    const url = new URL("https://www.instagram.com/oauth/authorize");
     url.searchParams.set("client_id", this.config.appId);
-    url.searchParams.set("config_id", this.config.configId);
     url.searchParams.set("redirect_uri", this.config.redirectUri);
     url.searchParams.set("response_type", "code");
+    url.searchParams.set("scope", instagramScopes.join(","));
     url.searchParams.set("state", state);
-    url.searchParams.set("display", "popup");
-    url.searchParams.set("override_default_response_type", "true");
-    url.searchParams.set("prompt", "login");
+    url.searchParams.set("force_reauth", "true");
+    url.searchParams.set("enable_fb_login", "false");
     return url.toString();
   }
 
   async completeOAuth(code: string) {
     if (!this.config.configured) throw new Error("SOCIAL_INSTAGRAM_NOT_CONFIGURED");
-    const tokenUrl = new URL(this.graph("oauth/access_token"));
-    tokenUrl.searchParams.set("client_id", this.config.appId);
-    tokenUrl.searchParams.set("client_secret", this.config.appSecret);
-    // Facebook Login for Business validates the code against the exact URI
-    // used by the authorization dialog. Keep it byte-for-byte identical.
-    tokenUrl.searchParams.set("redirect_uri", this.config.redirectUri);
-    tokenUrl.searchParams.set("code", code);
-    const tokenReply = await this.call<{ access_token?: string; token_type?: string; expires_in?: number }>(tokenUrl);
-    if (!tokenReply.access_token) throw new MetaRequestError("INSTAGRAM_OAUTH_TOKEN_INVALID", false);
+    const shortReply = await this.call<{ access_token?: string; user_id?: string | number; permissions?: string | string[]; data?: Array<{ access_token?: string; user_id?: string | number; permissions?: string | string[] }> }>("https://api.instagram.com/oauth/access_token", "POST", new URLSearchParams({
+      client_id: this.config.appId,
+      client_secret: this.config.appSecret,
+      grant_type: "authorization_code",
+      redirect_uri: this.config.redirectUri,
+      code,
+    }));
+    const short = Array.isArray(shortReply.data) ? shortReply.data[0] || {} : shortReply;
+    if (!short.access_token || short.user_id == null) throw new MetaRequestError("INSTAGRAM_OAUTH_TOKEN_INVALID", false);
 
-    // Business Login configurations can return either a Business Integration
-    // System User token (client_business_id) or a Facebook User token (id).
-    // Meta restricts client_business_id to System User tokens, so a Facebook
-    // User token must fall back to reading only its regular User id.
-    let business: { id?: string; client_business_id?: string };
-    try {
-      business = await this.graphGet<{ id?: string; client_business_id?: string }>("me", tokenReply.access_token, { fields: "id,client_business_id" });
-    } catch (error) {
-      const systemUserFieldOnly = error instanceof MetaRequestError
-        && error.code === "INSTAGRAM_GRAPH_190"
-        && error.diagnostics?.message?.includes("client_business_id field can only be accessed using a Business Integration System User access token");
-      if (!systemUserFieldOnly) throw error;
-      business = await this.graphGet<{ id?: string }>("me", tokenReply.access_token, { fields: "id" });
-    }
-    const businessId = business.client_business_id || business.id;
-    if (!businessId) throw new MetaRequestError("INSTAGRAM_OAUTH_IDENTITY_MISSING", false);
-    let accounts: UnifiedAccount[];
-    if (business.client_business_id) {
-      const assigned = await this.graphGet<{ data?: UnifiedAccount[] }>("me/assigned_instagram_accounts", tokenReply.access_token, { fields: "id,username" });
-      accounts = (assigned.data || []).filter((account) => typeof account.id === "string" && account.id.length > 0);
-    } else {
-      // Facebook User tokens do not provide client_business_id and cannot pick
-      // business assets in the Login Configuration. Resolve the user's Pages,
-      // then use each Page's linked Instagram professional account and Page
-      // token for the normal Instagram Graph operations.
-      const pages = await this.graphGet<{ data?: Array<{ id?: string; access_token?: string; instagram_business_account?: { id?: string; username?: string } | null }> }>("me/accounts", tokenReply.access_token, {
-        fields: "id,access_token,instagram_business_account{id,username}",
-      });
-      accounts = (pages.data || []).flatMap((page) => {
-        const instagram = page.instagram_business_account;
-        return instagram?.id && page.access_token
-          ? [{ id: instagram.id, username: instagram.username, accessToken: page.access_token }]
-          : [];
-      });
-    }
-    if (!accounts.length) throw new MetaRequestError("INSTAGRAM_ACCOUNTS_NOT_ASSIGNED", false);
-    const expiresAt = tokenReply.expires_in ? new Date(Date.now() + Number(tokenReply.expires_in) * 1000) : null;
-    // Do not turn a failed permission inspection into an apparently valid token
-    // with zero granted scopes. The Admin would then show every feature as
-    // ungranted and hide the actual Meta error needed to repair the connection.
-    const grantedPermissions = await this.graphGet<{ data?: Array<{ permission?: string; status?: string }> }>("me/permissions", tokenReply.access_token);
-    const grantedScopes = (grantedPermissions.data || [])
-      .filter((permission) => permission.status === "granted" && (permission.permission?.startsWith("instagram_") || ["pages_show_list", "pages_read_engagement"].includes(permission.permission || "")))
-      .map((permission) => permission.permission!);
+    const longUrl = new URL("https://graph.instagram.com/access_token");
+    longUrl.searchParams.set("grant_type", "ig_exchange_token");
+    longUrl.searchParams.set("client_secret", this.config.appSecret);
+    longUrl.searchParams.set("access_token", short.access_token);
+    const long = await this.call<{ access_token?: string; expires_in?: number }>(longUrl);
+    if (!long.access_token) throw new MetaRequestError("INSTAGRAM_OAUTH_LONG_TOKEN_INVALID", false);
+
+    const profile = await this.graphGet<{ user_id?: string | number; id?: string | number; username?: string }>("me", long.access_token, { fields: "user_id,username" });
+    const userId = String(profile.user_id || profile.id || short.user_id);
+    const username = typeof profile.username === "string" ? profile.username : null;
+    const permissionValue = Array.isArray(short.permissions) ? short.permissions : typeof short.permissions === "string" ? short.permissions.split(",") : [];
+    const grantedScopes = permissionValue.map((scope) => scope.trim()).filter((scope) => (instagramScopes as readonly string[]).includes(scope));
+    const expiresAt = long.expires_in ? new Date(Date.now() + Number(long.expires_in) * 1000) : new Date(Date.now() + 60 * 24 * 60 * 60_000);
+    const displayName = (username ? `@${username}` : `Instagram ${userId}`).slice(0, 180);
     return {
-      businessId,
-      displayName: `Instagram ${business.client_business_id ? "Business" : "Facebook user"} ${businessId}`.slice(0, 180),
-      identityType: business.client_business_id ? "business" as const : "facebook-user" as const,
-      token: tokenReply.access_token,
+      userId,
+      businessId: userId,
+      identityType: "instagram-user" as const,
+      displayName,
+      token: long.access_token,
       expiresAt,
-      scopes: [...new Set(grantedScopes)],
-      accounts: accounts.map((account) => ({
-        userId: account.id,
-        username: account.username || null,
-        accessToken: account.accessToken || null,
-        displayName: (account.username ? `@${account.username}` : `Instagram ${account.id}`).slice(0, 180),
-      })),
+      scopes: [...new Set(grantedScopes.length ? grantedScopes : instagramScopes)],
+      accounts: [{ userId, username, displayName }],
     };
   }
 
@@ -176,12 +145,6 @@ export class SocialInstagramClient {
 
   async mediaInsights(input: { mediaId: string; token: string; metrics: string[] }) {
     return this.graphGet<{ data?: InstagramInsight[] }>(`${encodeURIComponent(input.mediaId)}/insights`, input.token, { metric: input.metrics.join(",") });
-  }
-
-  async deleteMedia(mediaId: string, token: string) {
-    const url = new URL(this.graph(encodeURIComponent(mediaId)));
-    url.searchParams.set("access_token", token);
-    return this.call<{ success?: boolean; deleted_id?: string }>(url, "DELETE", undefined, true);
   }
 
   async updateComments(mediaId: string, token: string, enabled: boolean) {

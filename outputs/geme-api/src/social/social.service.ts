@@ -7,7 +7,7 @@ import { MediaAssetsService } from "../media/media-assets.service.js";
 import { SocialPublishQueue } from "./social.queue.js";
 import { aggregateSocialStatus, approvedSnapshotHash, boundedText, normalizeSocialTargets, parseHoChiMinhSchedule, safeGEMEUrl, socialCommerceSnapshot, socialCommerceSnapshotHash, socialPayloadHash, unknownRetryEligible, type SocialPlatformName, type SocialTargetInput } from "./social.contract.js";
 import { decryptMetaToken, encryptMetaToken, facebookScopes, MetaRequestError, SocialMetaClient, socialMetaConfig } from "./social-meta.client.js";
-import { instagramCommentScope, instagramDeleteScope, instagramInsightsScope, instagramMessageScope, instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
+import { instagramCommentScope, instagramInsightsScope, instagramMessageScope, instagramScopes, SocialInstagramClient, socialInstagramConfig } from "./social-instagram.client.js";
 import { SocialThreadsClient, socialThreadsConfig, threadsScope, threadsScopes } from "./social-threads.client.js";
 import { loadActiveStorePromotions } from "../commerce/checkout-pricing.js";
 
@@ -53,7 +53,7 @@ export class SocialService {
       threadsMissingConfig: [...threadsConfig.missingVariables, ...(!this.encryptionConfigured() ? ["SOCIAL_META_ENCRYPTION_KEY"] : [])],
       encryptionConfigured: this.encryptionConfigured(),
       permissionsRequired: [...instagramScopes, ...facebookScopes, ...threadsScopes],
-      accounts: connections.flatMap((connection) => connection.accounts.map((account) => ({ ...account, connectionId: connection.id, connectionName: connection.displayName, connectionStatus: connection.status, scopes: connection.scopes, canDeleteMedia: account.platform === "INSTAGRAM" && connection.scopes.includes(instagramDeleteScope), canManageComments: account.platform === "INSTAGRAM" && connection.scopes.includes(instagramCommentScope), missingScopes: (account.platform === "THREADS" ? threadsScopes : account.platform === "INSTAGRAM" ? instagramScopes : facebookScopes).filter((scope) => !connection.scopes.includes(scope)) }))),
+      accounts: connections.flatMap((connection) => connection.accounts.map((account) => ({ ...account, connectionId: connection.id, connectionName: connection.displayName, connectionStatus: connection.status, scopes: connection.scopes, canManageComments: account.platform === "INSTAGRAM" && connection.scopes.includes(instagramCommentScope), missingScopes: (account.platform === "THREADS" ? threadsScopes : account.platform === "INSTAGRAM" ? instagramScopes : facebookScopes).filter((scope) => !connection.scopes.includes(scope)) }))),
       metrics: { drafts: byStatus.DRAFT || 0, scheduled: byStatus.SCHEDULED || 0, published: byStatus.PUBLISHED || 0, partial: byStatus.PARTIAL || 0, failed: byStatus.FAILED || 0, unknown: byStatus.UNKNOWN || 0 },
     };
   }
@@ -70,7 +70,7 @@ export class SocialService {
   }
 
   async startInstagramOAuth(actor: AdminIdentity) {
-    if (!socialInstagramConfig().configured) throw new ServiceUnavailableException("Instagram Unified Login chưa cấu hình đầy đủ ở server.");
+    if (!socialInstagramConfig().configured) throw new ServiceUnavailableException("Instagram Login chưa cấu hình đầy đủ ở server.");
     try { encryptMetaToken("configuration-check"); } catch { throw new ServiceUnavailableException("SOCIAL_META_ENCRYPTION_KEY chưa cấu hình đúng (cần khóa base64 32 byte)."); }
     const state = randomBytes(32).toString("base64url");
     const stateHash = createHash("sha256").update(state).digest("hex");
@@ -131,27 +131,21 @@ export class SocialService {
     if (!oauthState) throw new ConflictException("Không xác định được admin đã khởi tạo Instagram OAuth.");
     if (!oauthState.admin.isActive || oauthState.admin.role === "CONTENT_EDITOR") throw new ConflictException("Admin đã khởi tạo kết nối không còn quyền quản trị hoạt động.");
     const result = await this.instagram.completeOAuth(code);
-    const remoteKey = result.identityType === "business"
-      ? `instagram-business:${result.businessId}`
-      : `facebook-user:${result.businessId}`;
+    const remoteKey = `instagram-user:${result.userId}`;
     const tokenCiphertext = encryptMetaToken(result.token);
     const connection = await this.prisma.$transaction(async (tx) => {
       const accountIds = result.accounts.map((account) => account.userId);
-      // Reuse the current connection when switching from the legacy system-user
-      // configuration to a Facebook User token; otherwise reconnecting would
-      // leave a stale active connection for the same Instagram destination.
-      const existing = await tx.socialConnection.findFirst({ where: { metaUserId: remoteKey } })
-        || await tx.socialConnection.findFirst({ where: { accounts: { some: { platform: "INSTAGRAM", remoteAccountId: { in: accountIds } } } } });
+      // Keep Instagram Login isolated from any Facebook Login connection. A
+      // Facebook connection may also own Page accounts and its token/scopes must
+      // remain untouched when the Instagram account reconnects directly.
+      const existing = await tx.socialConnection.findFirst({ where: { metaUserId: remoteKey } });
       const saved = existing
         ? await tx.socialConnection.update({ where: { id: existing.id }, data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, status: "ACTIVE", disconnectedAt: null } })
         : await tx.socialConnection.create({ data: { metaUserId: remoteKey, displayName: result.displayName, userTokenCiphertext: tokenCiphertext, userTokenExpiresAt: result.expiresAt, scopes: result.scopes, createdByAdminId: oauthState.adminId } });
       await tx.socialAccount.updateMany({ where: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: { notIn: accountIds } }, data: { active: false } });
       let firstAccountId: string | null = null;
       for (const account of result.accounts) {
-        // In the Facebook User-token flow Instagram Graph calls are made with
-        // the linked Page token. Keep the Facebook User token on the connection
-        // for operations (such as media deletion) that explicitly require it.
-        const accountTokenCiphertext = encryptMetaToken(account.accessToken || result.token);
+        const accountTokenCiphertext = encryptMetaToken(result.token);
         const savedAccount = await tx.socialAccount.upsert({
           where: { platform_remoteAccountId: { platform: "INSTAGRAM", remoteAccountId: account.userId } },
           create: { connectionId: saved.id, platform: "INSTAGRAM", remoteAccountId: account.userId, displayName: account.displayName, username: account.username, accessTokenCiphertext: accountTokenCiphertext, active: true },
@@ -163,11 +157,11 @@ export class SocialService {
       // so the connected Instagram account never appears in the post composer.
       // Choose the first account only when the admin has not already selected any
       // active destination; keep existing choices untouched on reconnects.
-      const hasSelectedDestination = await tx.socialAccount.findFirst({
-        where: { active: true, selected: true, connection: { status: "ACTIVE" } },
+      const hasSelectedInstagramDestination = await tx.socialAccount.findFirst({
+        where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
         select: { id: true },
       });
-      if (!hasSelectedDestination && firstAccountId) {
+      if (!hasSelectedInstagramDestination && firstAccountId) {
         await tx.socialAccount.update({ where: { id: firstAccountId }, data: { selected: true } });
       }
       return saved;
@@ -254,10 +248,10 @@ export class SocialService {
       const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_MEDIA_FETCH_FAILED";
       this.logger.warn(JSON.stringify({ event: "social.instagram.media_fetch_failed", adminId: actor.id, accountId: account.id, code }));
       if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
-      throw new ServiceUnavailableException(`Không đọc được bài đăng Instagram (${code}). Kiểm tra quyền instagram_basic rồi thử lại.`);
+      throw new ServiceUnavailableException(`Không đọc được bài đăng Instagram (${code}). Kiểm tra quyền instagram_business_basic rồi thử lại.`);
     }
     this.log("instagram.media_viewed", actor.id, account.id, { fetched: page.items.length, hasMore: page.hasMore });
-    return { account: account.username ? `@${account.username}` : account.remoteAccountId, items: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore, canDelete: account.connection.scopes.includes(instagramDeleteScope), canManageComments: account.connection.scopes.includes(instagramCommentScope) };
+    return { account: account.username ? `@${account.username}` : account.remoteAccountId, items: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore, canManageComments: account.connection.scopes.includes(instagramCommentScope) };
   }
 
   async instagramConversationsPage(actor: AdminIdentity, cursorInput: unknown) {
@@ -330,7 +324,7 @@ export class SocialService {
       const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_INSIGHTS_FETCH_FAILED";
       this.logger.warn(JSON.stringify({ event: "social.instagram.account_insights_failed", adminId: actor.id, accountId: account.id, code }));
       if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
-      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_200") throw new ConflictException("Meta từ chối quyền đọc Insights. Kiểm tra quyền instagram_manage_insights và kết nối lại tài khoản.");
+      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_200") throw new ConflictException("Instagram từ chối quyền đọc Insights. Kiểm tra quyền instagram_business_manage_insights và kết nối lại tài khoản.");
       throw new ServiceUnavailableException(`Không đọc được Insights Instagram (${code}). Kiểm tra quyền Meta và thử làm mới.`);
     }
 
@@ -411,30 +405,6 @@ export class SocialService {
     return { account: account.username ? `@${account.username}` : account.remoteAccountId, days, from: since.toISOString(), to: until.toISOString(), insightsAvailable: true, metrics, posts, postsError };
   }
 
-  async deleteInstagramMedia(actor: AdminIdentity, mediaIdInput: unknown) {
-    const mediaId = typeof mediaIdInput === "string" ? mediaIdInput.trim() : "";
-    if (!/^\d{1,40}$/.test(mediaId)) throw new BadRequestException("Mã bài đăng Instagram không hợp lệ.");
-    const account = await this.prisma.socialAccount.findFirst({
-      where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } },
-      select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true, userTokenCiphertext: true } } },
-    });
-    if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramDeleteScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_contents. Bật instagram_manage_contents trong cấu hình Facebook Login for Business rồi kết nối lại. Meta chỉ hỗ trợ API xóa bài bằng luồng Facebook Login.");
-    const userToken = account.connection.userTokenCiphertext;
-    if (!userToken || userToken === "DISCONNECTED") throw new ConflictException("Thiếu Facebook User token. Hãy ngắt kết nối rồi kết nối lại Instagram bằng cấu hình Facebook User token.");
-    try {
-      const result = await this.instagram.deleteMedia(mediaId, decryptMetaToken(userToken));
-      if (result.success !== true && result.deleted_id !== mediaId) throw new MetaRequestError("INSTAGRAM_DELETE_RESPONSE_INVALID", false);
-    } catch (error) {
-      const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_DELETE_FAILED";
-      this.logger.warn(JSON.stringify({ event: "social.instagram.media_delete_failed", adminId: actor.id, accountId: account.id, mediaId, code }));
-      if (error instanceof MetaRequestError && error.code === "INSTAGRAM_GRAPH_190") throw new ServiceUnavailableException("Phiên Instagram đã hết hạn hoặc bị thu hồi. Hãy kết nối lại tài khoản Instagram.");
-      throw new ServiceUnavailableException(`Instagram không xóa được bài này (${code}). Kiểm tra quyền của ứng dụng và trạng thái bài đăng.`);
-    }
-    this.log("instagram.media_deleted", actor.id, account.id, { mediaId });
-    return { deleted: true, mediaId };
-  }
-
   async updateInstagramComments(actor: AdminIdentity, mediaIdInput: unknown, enabledInput: unknown) {
     const mediaId = typeof mediaIdInput === "string" ? mediaIdInput.trim() : "";
     if (!/^\d{1,40}$/.test(mediaId)) throw new BadRequestException("Mã bài đăng Instagram không hợp lệ.");
@@ -444,7 +414,7 @@ export class SocialService {
       select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
     });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Bật quyền này trong cấu hình Facebook Login for Business rồi kết nối lại Instagram.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_business_manage_comments. Bật quyền trong Instagram Login rồi kết nối lại Instagram.");
     try {
       const result = await this.instagram.updateComments(mediaId, decryptMetaToken(account.accessTokenCiphertext), enabledInput);
       if (result.success !== true) throw new MetaRequestError("INSTAGRAM_COMMENT_SETTING_RESPONSE_INVALID", false);
@@ -468,7 +438,7 @@ export class SocialService {
       select: { id: true, remoteAccountId: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
     });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_business_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
     try {
       const page = await this.instagram.commentsPage(mediaId, decryptMetaToken(account.accessTokenCiphertext), cursor);
       this.log("instagram.comments_viewed", actor.id, account.id, { mediaId, count: page.items.length, hasMore: page.hasMore });
@@ -490,7 +460,7 @@ export class SocialService {
       select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } },
     });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_business_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
     try {
       const result = await this.instagram.replyToComment(commentId, decryptMetaToken(account.accessTokenCiphertext), message);
       if (!result.id) throw new MetaRequestError("INSTAGRAM_COMMENT_REPLY_RESPONSE_INVALID", false);
@@ -510,7 +480,7 @@ export class SocialService {
     if (typeof hiddenInput !== "boolean") throw new BadRequestException("Trạng thái ẩn bình luận phải là true hoặc false.");
     const account = await this.prisma.socialAccount.findFirst({ where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } }, select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } } });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_business_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
     try {
       const result = await this.instagram.setCommentHidden(commentId, decryptMetaToken(account.accessTokenCiphertext), hiddenInput);
       if (result.success !== true) throw new MetaRequestError("INSTAGRAM_COMMENT_VISIBILITY_RESPONSE_INVALID", false);
@@ -528,7 +498,7 @@ export class SocialService {
     if (!/^\d{1,40}$/.test(commentId)) throw new BadRequestException("Mã bình luận Instagram không hợp lệ.");
     const account = await this.prisma.socialAccount.findFirst({ where: { platform: "INSTAGRAM", active: true, selected: true, connection: { status: "ACTIVE" } }, select: { id: true, accessTokenCiphertext: true, connection: { select: { scopes: true } } } });
     if (!account) throw new ConflictException("Chưa chọn tài khoản Instagram đang kết nối.");
-    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
+    if (!account.connection.scopes.includes(instagramCommentScope)) throw new ConflictException("Tài khoản chưa được cấp quyền instagram_business_manage_comments. Kết nối lại Instagram sau khi bật quyền này trong Meta.");
     try {
       const result = await this.instagram.deleteComment(commentId, decryptMetaToken(account.accessTokenCiphertext));
       if (result.success !== true) throw new MetaRequestError("INSTAGRAM_COMMENT_DELETE_RESPONSE_INVALID", false);
@@ -1144,7 +1114,7 @@ export class SocialService {
     const code = error instanceof MetaRequestError ? error.code : "INSTAGRAM_MESSAGES_API_REQUEST_FAILED";
     this.logger.warn(JSON.stringify({ event: "social.instagram.messages_api_failed", operation, code }));
     if (error instanceof MetaRequestError && error.reauthRequired) throw new ServiceUnavailableException(`Token Instagram đã hết hạn hoặc bị thu hồi khi ${operation} (${code}). Hãy kết nối lại tài khoản.`);
-    if (error instanceof MetaRequestError && ["INSTAGRAM_GRAPH_10", "INSTAGRAM_GRAPH_200"].includes(error.code)) throw new ConflictException(`Meta từ chối quyền khi ${operation} (${code}). Kiểm tra instagram_manage_messages và cài đặt cho phép truy cập tin nhắn, rồi kết nối lại Instagram.`);
+    if (error instanceof MetaRequestError && ["INSTAGRAM_GRAPH_10", "INSTAGRAM_GRAPH_200"].includes(error.code)) throw new ConflictException(`Instagram từ chối quyền khi ${operation} (${code}). Kiểm tra instagram_business_manage_messages và cài đặt cho phép truy cập tin nhắn, rồi kết nối lại Instagram.`);
     throw new ServiceUnavailableException(`Không thể ${operation} (${code}). Kiểm tra quyền Meta và nhật ký API.`);
   }
 
