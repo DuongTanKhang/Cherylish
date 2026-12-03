@@ -129,6 +129,7 @@ const selectAdminOrder = {
   carrierFreightPayment: true, carrierCodAmount: true, carrierStatusCode: true,
   carrierStatusName: true, carrierStatusAt: true, carrierLocation: true, carrierFee: true,
   subtotal: true, discountAmount: true, shippingFee: true, totalAmount: true, note: true,
+  placedAt: true, createdAt: true,
 
   customer: { select: { name: true, phone: true, email: true } },
   items: {
