@@ -139,7 +139,14 @@ const selectAdminOrder = {
       product: { select: { weightGrams: true, images: { orderBy: { sortOrder: "asc" as const }, take: 1, select: { url: true } } } },
     },
   },
-  payments: { select: { method: true, status: true }, orderBy: { createdAt: "asc" as const }, take: 1 },
+  payments: {
+    select: {
+      id: true, method: true, status: true, amount: true, paidAt: true, providerRef: true,
+      recordedByAdminId: true, recordingNote: true,
+      refunds: { select: { amount: true } },
+    },
+    orderBy: { createdAt: "asc" as const },
+  },
 } satisfies Prisma.OrderSelect;
 
 @Injectable()
